@@ -1,0 +1,228 @@
+plugins {
+    id 'com.android.application'
+}
+apply plugin: 'kotlin-android'
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+
+def escapedBuildLabel = 'PICO Space Pro · community build'
+def sourceCommit = '4f76bebd72deab5d926300f49c492ab68e75b979'
+def prNumber = '0'
+def prTitle = ''
+def buildBranch = 'pico'
+def escapeJava = { String value -> value }
+def ciBuild = false
+def velaNpuDir = ''
+def releaseSigner = rootProject.file('keystore/release-signer.sha256').text.trim()
+def commitTime = '1797415051'
+def desktopKde = rootProject.file('tools/desktop-kde/release.env').readLines()
+    .findAll { it.contains('=') && !it.startsWith('#') }
+    .collectEntries { def kv = it.split('=', 2); [(kv[0].trim()): kv[1].trim()] }
+def trackingPack = rootProject.file('tools/packs/tracking/release.env').readLines()
+    .findAll { it.contains('=') && !it.startsWith('#') }
+    .collectEntries { def kv = it.split('=', 2); [(kv[0].trim()): kv[1].trim()] }
+def addonPacks = new groovy.json.JsonSlurper().parse(rootProject.file('runtime/packs.json'))
+addonPacks.each { name, pin ->
+    if (!(pin.sha256 ==~ /[0-9a-f]{64}/) || pin.size <= 0) throw new GradleException("Invalid pin for $name")
+}
+def desktopRemovalSources = new groovy.json.JsonSlurper().parse(file('src/main/assets/desktop-removal/sources.json'))
+if (desktopRemovalSources.archives[desktopKde.DESKTOP_KDE_TAG] != desktopKde.DESKTOP_KDE_SHA256) {
+    throw new GradleException('Desktop removal inventories do not match the pinned archive')
+}
+if (!file('src/main/assets/desktop-removal/versions.txt').readLines().contains(desktopKde.DESKTOP_KDE_TAG)) {
+    throw new GradleException('Regenerate desktop removal inventories for ' + desktopKde.DESKTOP_KDE_TAG)
+}
+def variantSuffixes = rootProject.file('tools/release/variants.txt').readLines()
+    .findAll { it.trim() && !it.startsWith('#') }
+    .collect { def f = it.trim().split(/\s+/); "${f[1]}=${f[2] == '-' ? '' : f[2]}" }
+    .join(';')
+
+android {
+    namespace 'com.droiddeck.launcher'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId "io.github.droiddeckspace.pico"
+        minSdkVersion 26
+        targetSdkVersion 35
+        versionCode 10028
+        versionName "0.1.27"
+        buildConfigField "String", "BUILD_LABEL", "\"${escapedBuildLabel}\""
+        buildConfigField "String", "SOURCE_COMMIT", "\"${sourceCommit}\""
+        buildConfigField "int", "PR_NUMBER", "${prNumber}"
+        buildConfigField "String", "PR_TITLE", "\"${escapeJava(prTitle)}\""
+        buildConfigField "String", "BUILD_BRANCH", "\"${escapeJava(buildBranch)}\""
+        buildConfigField "boolean", "CI_BUILD", "${ciBuild}"
+        buildConfigField "boolean", "VELA_NPU_BRIDGE", "${!velaNpuDir.isEmpty()}"
+        buildConfigField "String", "RELEASE_SIGNER", "\"${releaseSigner}\""
+        buildConfigField "long", "COMMIT_TIME", "${commitTime}L * 1000L"
+        buildConfigField "String", "UPDATE_CATALOG_BRANCH", "\"${(System.getenv("DROIDDECK_UPDATE_CATALOG_BRANCH") ?: "main").with { it ==~ /[A-Za-z0-9._-]+/ ? it : "main" }}\""
+        buildConfigField "String", "VARIANT_SUFFIXES", "\"${variantSuffixes}\""
+        buildConfigField 'String', 'SGDB_API_KEY', '""'
+        buildConfigField "String", "DESKTOP_KDE_TAG", "\"${desktopKde.DESKTOP_KDE_TAG}\""
+        buildConfigField "String", "DESKTOP_KDE_URL", "\"https://github.com/${desktopKde.DESKTOP_KDE_REPO}/releases/download/${desktopKde.DESKTOP_KDE_TAG}/desktop-kde.tar.zst\""
+        buildConfigField "String", "DESKTOP_KDE_SHA256", "\"${desktopKde.DESKTOP_KDE_SHA256}\""
+        buildConfigField "long", "DESKTOP_KDE_SIZE", "${desktopKde.DESKTOP_KDE_SIZE}L"
+        addonPacks.each { name, pack ->
+            buildConfigField "String", "PACK_${name.toUpperCase()}_SHA256", "\"${pack.sha256}\""
+            buildConfigField "long", "PACK_${name.toUpperCase()}_SIZE", "${pack.size}L"
+        }
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_shared'
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/questxr/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+    buildTypes {
+        debug { minifyEnabled false }
+        release { minifyEnabled false }
+    }
+
+    androidResources {
+        ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:<dir>droiddeck-xbox:<dir>droiddeck-comet:<dir>droiddeck-ubisoft:<dir>droiddeck-rockstar:<dir>droiddeck-dirt:<dir>droiddeck-epic:<dir>droiddeck-upscale:<dir>directaudio:<dir>hybris'
+    }
+
+    packagingOptions {
+        resources {
+            excludes += ['META-INF/versions/9/OSGI-INF/MANIFEST.MF']
+        }
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += ['**/libdroiddeck_tegra_*.so']
+            pickFirsts += ['**/libtermux.so']
+            excludes += ['**/libproot.so', '**/libopencv_java4.so', '**/libmediapipe_tasks_jni.so']
+        }
+    }
+
+    androidResources { noCompress += 'tflite' }
+
+    buildFeatures {
+        prefab true
+        compose true
+        buildConfig true
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            if (ciBuild) {
+                outputs.upToDateWhen { false }
+                outputs.doNotCacheIf('CI executes the test suite on every run') { true }
+            }
+            maxHeapSize = '2g'
+            maxParallelForks = 2
+            def jvmTemp = new File(temporaryDir, 'jvm')
+            systemProperty 'java.io.tmpdir', jvmTemp.absolutePath
+            doFirst { jvmTemp.mkdirs() }
+            def logTarget = providers.systemProperty('robolectric.logging').orNull
+            if (logTarget != null) systemProperty 'robolectric.logging', logTarget
+            // Robolectric resolves Android SDK jars inside the test JVM independently of Gradle.
+            def robolectricMirror = providers.gradleProperty('robolectricMavenMirror').orNull
+            if (robolectricMirror) systemProperty 'robolectric.dependency.repo.url', robolectricMirror
+        }
+    }
+
+    compileOptions {
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+// No instrumented tests; the unused androidTest variant breaks the VS Code Kotlin import.
+androidComponents {
+    beforeVariants(selector().all()) { it.androidTest.enable = false }
+}
+
+def guestOverlay = rootProject.file('tools/linuxfs/overlay')
+def extractRuntime = tasks.register('extractPicoRuntime', Sync) {
+    from(zipTree(rootProject.file('runtime/linux-assets.zip'))) {
+        into 'assets'
+        exclude 'shortcuts.apk'
+        exclude { e -> e.path.startsWith('linuxfs/') && new File(guestOverlay, e.path.substring(8)).isFile() }
+    }
+    from(guestOverlay) { into 'assets/linuxfs' }
+    from(zipTree(rootProject.file('runtime/android-arm64.zip'))) { into 'jniLibs' }
+    into layout.buildDirectory.dir('picoRuntime')
+    doLast {
+        def packages = fileTree(destinationDir).files.findAll {
+            it.name.toLowerCase(java.util.Locale.ROOT) ==~ /.*\.(apk|apks|xapk|aab)/
+        }
+        if (!packages.isEmpty()) throw new GradleException('Unexpected nested Android package in PICO runtime')
+    }
+}
+android.sourceSets.main.java.srcDir(rootProject.file('shortcuts/src/protocol/java'))
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('picoRuntime/assets'))
+android.sourceSets.main.jniLibs.srcDir(layout.buildDirectory.dir('picoRuntime/jniLibs'))
+tasks.named('preBuild').configure { dependsOn(extractRuntime) }
+
+
+dependencies {
+    implementation 'com.google.ai.edge.litert:litert:1.4.2'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    implementation 'com.wireguard.android:tunnel:1.0.20260102'
+    implementation files(rootProject.file('.work/clash-lib-v0.3.22/libmihomo-android-v0.3.22.aar'), rootProject.file('.work/clash-candidate/snakeyaml-2.6.jar'))
+    implementation project(':xr-core')
+    implementation "org.opencv:opencv:${trackingPack.OPENCV_VERSION}"
+    implementation 'org.khronos.openxr:openxr_loader_for_android:1.1.65'
+    implementation 'com.github.luben:zstd-jni:1.5.7-4@aar'
+    implementation 'org.apache.commons:commons-compress:1.27.1'
+    implementation 'org.tukaani:xz:1.10'
+    implementation platform('androidx.compose:compose-bom:2025.02.00')
+    implementation 'androidx.compose.ui:ui'
+    // Preserve the File Manager's pull-to-refresh API while updating Compose's lint detectors.
+    implementation('androidx.compose.material3:material3') {
+        version { strictly '1.2.0' }
+    }
+    constraints {
+        implementation('androidx.compose.material3:material3-android') {
+            version { strictly '1.2.0' }
+        }
+    }
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+    // Declares the ComponentActivity that createComposeRule launches, for PreviewRenderTest.
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
+    implementation 'androidx.activity:activity-compose:1.8.2'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'io.coil-kt:coil-compose:2.6.0'
+    implementation 'io.noties.markwon:core:4.6.2'
+    implementation 'io.noties.markwon:ext-strikethrough:4.6.2'
+    implementation 'io.noties.markwon:ext-tables:4.6.2'
+    implementation 'io.noties.markwon:ext-tasklist:4.6.2'
+    implementation 'com.atlassian.commonmark:commonmark-ext-autolink:0.13.0'
+    implementation 'com.caverock:androidsvg-aar:1.4'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+    implementation 'com.flyfishxu:kadb-android:1.2.1'
+    implementation 'com.termux.termux-app:terminal-view:0.118.0'
+    implementation 'androidx.camera:camera-camera2:1.4.2'
+    implementation 'androidx.camera:camera-lifecycle:1.4.2'
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.palette:palette:1.0.0'
+    implementation 'io.github.webrtc-sdk:android:125.6422.07'
+    implementation("com.google.mediapipe:tasks-vision:${trackingPack.MEDIAPIPE_VERSION}") {
+        exclude group: 'com.google.auto.value', module: 'auto-value'
+    }
+    implementation 'com.google.zxing:core:3.5.3'
+    implementation 'androidx.media3:media3-exoplayer:1.3.1'
+    implementation 'androidx.media3:media3-session:1.3.1'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+    testImplementation 'androidx.compose.ui:ui-test-junit4'
+    testRuntimeOnly 'com.github.luben:zstd-jni:1.5.7-4@jar'
+}

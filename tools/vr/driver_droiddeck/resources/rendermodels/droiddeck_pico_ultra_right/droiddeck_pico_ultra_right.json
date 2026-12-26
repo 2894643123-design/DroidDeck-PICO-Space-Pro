@@ -1,0 +1,79 @@
+{
+  "thumbnail": "thumb.png",
+  "components": {
+    "body": {
+      "filename": "body.obj"
+    },
+    "cap": {
+      "filename": "cap.obj"
+    },
+    "thumbstick": {
+      "filename": "thumbstick.obj"
+    },
+    "buttons": {
+      "filename": "buttons.obj"
+    },
+    "trigger": {
+      "filename": "trigger.obj"
+    },
+    "squeeze": {
+      "filename": "squeeze.obj"
+    },
+    "tip": {
+      "component_local": {
+        "origin": [
+          -0.0016,
+          -0.0392,
+          -0.0328
+        ],
+        "rotate_xyz": [
+          -34.0033,
+          0,
+          0
+        ]
+      }
+    },
+    "grip": {
+      "component_local": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "rotate_xyz": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "handgrip": {
+      "component_local": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "rotate_xyz": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "base": {
+      "component_local": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "rotate_xyz": [
+          0,
+          0,
+          0
+        ]
+      }
+    }
+  }
+}

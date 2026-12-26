@@ -1,0 +1,54 @@
+{
+  "directaudio": {
+    "size": 22583,
+    "sha256": "fc3deada9eb56deca7a8f930c193ad9dbcf2a2c0f4fe094edcf905a82550b33f"
+  },
+  "upscale": {
+    "size": 70084,
+    "sha256": "cb274c0a1b6e2ae775ec2d225a926eac36c41f73ca005be590be5261871c4eed"
+  },
+  "rockstar": {
+    "size": 430897,
+    "sha256": "b401f1e0c51ae7c2441c5081755ff155446a9b126097c83b6ad43fc103ca5dad"
+  },
+  "dirt": {
+    "size": 4169,
+    "sha256": "9e75ac1fcd1ce0ee0df950414034e46f59acfea7a0e650ea59b84ad20f682af2"
+  },
+  "proot": {
+    "size": 99536,
+    "sha256": "7800e188363f2b99485e8b9e4f68ea77eb65b088ca66b9e508a3a0938acea394"
+  },
+  "ubisoft": {
+    "size": 179400,
+    "sha256": "c9c170baa0a484a0d31cd57063c9d99a30533561d866cb4948d5e06232b0156b"
+  },
+  "epic": {
+    "size": 145872,
+    "sha256": "59ba1c4580555b53041dd3b488649c078729d9faea096b5bd9b10a69c232d19d"
+  },
+  "powervr": {
+    "size": 33600853,
+    "sha256": "91408b6850a9152a51645016ba75d98d372888b9437bde84b638cf9ab4f70cb2"
+  },
+  "machlator": {
+    "size": 2850218,
+    "sha256": "7107aabe111a7e3e0de4ebc239741177b735345755e20b46ac0bd19adffd0f5d"
+  },
+  "butler": {
+    "size": 7855451,
+    "sha256": "f09fe478841a79a43267fce9050235c34207020274b8f62afe811dbe7bb725cf"
+  },
+  "tracking": {
+    "size": 25576818,
+    "sha256": "968fcb3ff812c26d7f8421a2584cf42498458004c08c6f28900b09c0f4432415"
+  },
+  "xbox": {
+    "size": 13042471,
+    "sha256": "c60e17f7231c332b2cd6c934cb63e24f432be2d06efa03c3c02eaaa2252835b2"
+  },
+  "comet": {
+    "size": 4187022,
+    "sha256": "68e7b6f8aab879eaf265638995e94c479df9460f58ce0a2f43d14ff449392e30"
+  }
+}

@@ -1,0 +1,932 @@
+package com.droiddeck.launcher.pico
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.droiddeck.launcher.BuildConfig
+import com.droiddeck.launcher.core.PhantomProcessLimit
+import com.droiddeck.launcher.core.PhantomProcessStatus
+import com.droiddeck.launcher.session.Onboarding
+import com.droiddeck.launcher.session.SessionPhase
+import com.droiddeck.launcher.session.SessionPrefs
+import com.droiddeck.launcher.session.SessionState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val Sea = Color(0xff79efdc)
+private val Ice = Color(0xffeff7ff)
+private val Dim = Color(0xffaec3d9)
+private val Panel = Color(0xff132338)
+private val StrokeColor = Color(0xff294057)
+private val Sky = Color(0xff93c9ff)
+private val Night = Color(0xff091523)
+private val Hint = Color(0xffffc882)
+private val Block = RoundedCornerShape(20.dp)
+private val Pill = RoundedCornerShape(13.dp)
+
+@Composable
+internal fun PicoImportEntry() {
+    val app = LocalContext.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(Block).background(Panel)
+        .clickable(role = Role.Button) {
+            app.startActivity(Intent(app,PicoHubActivity::class.java).putExtra("configure",true))
+        }.padding(18.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+        Icon(Icons.Rounded.FolderOpen,null,tint = Sea,modifier = Modifier.size(28.dp))
+        Column(Modifier.weight(1f)) {
+            Text("自主导入",color = Ice,fontSize = 18.sp,fontWeight = FontWeight.Bold)
+            Note("Linux、双版本 Proton 和个人 Steam 离线包")
+        }
+        Icon(Icons.Rounded.ChevronRight,null,tint = Dim)
+    }
+}
+
+@Composable
+internal fun PicoHub(host: PicoHubActivity, revision: Int, fromConfig: Boolean, sharedCount: Int = 0,
+                     receive: (Boolean?) -> Unit = {}) {
+    var tab by rememberSaveable { mutableIntStateOf(if (fromConfig) 1 else 0) }
+    var facts by remember { mutableStateOf(DeviceFacts()) }
+    var checked by remember { mutableStateOf(false) }
+    val install by PicoPackages.progress.collectAsState()
+    val other by Onboarding.active.collectAsState()
+    val installing = install.running || other.isNotEmpty()
+    LaunchedEffect(revision,install.running,other.isEmpty()) {
+        facts = withContext(Dispatchers.IO) { host.facts() }
+        checked = true
+    }
+    LaunchedEffect(facts.running, facts.stopping) {
+        while (facts.running || facts.stopping) {
+            delay(300)
+            val running = SessionState.running
+            val stopping = SessionState.phase == SessionPhase.STOPPING
+            if (facts.running != running || facts.stopping != stopping) facts = facts.copy(running = running, stopping = stopping)
+        }
+    }
+    BackHandler(enabled = tab != 0 && !fromConfig) { tab = 0 }
+    MaterialTheme(colorScheme = darkColorScheme(primary = Sea,onPrimary = Night,background = Night,
+        surface = Panel,onSurface = Ice,onBackground = Ice,outline = StrokeColor)) {
+        if (sharedCount > 0) AlertDialog(onDismissRequest = { receive(null) },
+            title = { Text("导入分享的文件") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Note("收到 $sharedCount 个文件。请选择用途，确认后才会读取。组件校验成功后会安装并自动重启应用。")
+                    Launch("安装组件",Icons.Rounded.FolderOpen,true,checked && !installing && !facts.running,
+                        Modifier.fillMaxWidth()) { tab = 1; receive(false) }
+                    if (sharedCount == 1) Launch("导入 VPN 配置",Icons.Rounded.VpnLock,modifier = Modifier.fillMaxWidth()) {
+                        tab = 3; receive(true)
+                    }
+                    Note("支持本地 YAML 或在网络页粘贴 HTTPS 订阅链接；导入不会自动连接。")
+                }
+            }, confirmButton = { TextButton(onClick = { receive(null) }) { Text("取消") } })
+        BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Night,Color(0xff0d1d31))))
+            .windowInsetsPadding(WindowInsets.safeDrawing),contentAlignment = Alignment.TopCenter) {
+            val wide = maxWidth >= 790.dp
+            val small = maxWidth < 560.dp
+            val spacing = if (small) 14.dp else 26.dp
+            Column(Modifier.widthIn(max = 1180.dp).fillMaxWidth().padding(horizontal = spacing)) {
+                Row(Modifier.padding(top = if (small) 16.dp else 21.dp,bottom = 15.dp).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (fromConfig) IconButton(onClick = { host.finish() }) {
+                        Icon(Icons.Rounded.ArrowBack,"返回配置",tint = Ice)
+                    } else Icon(Icons.Rounded.Layers,null,tint = Sea,modifier = Modifier.size(30.dp))
+                    Text("DroidDeck",color = Ice,fontSize = 23.sp,fontWeight = FontWeight.Bold)
+                    Text("空间版",color = Sea,fontSize = 16.sp,fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.weight(1f))
+                    if (!small) {
+                        Text(if (checked) "可用 ${facts.free} GiB" else "检测中",color = Dim,fontSize = 14.sp)
+                        Box(Modifier.size(5.dp).background(if (facts.openXr) Sea else Hint,Block))
+                        Text(if (facts.openXr) "OpenXR" else "检测运行时",color = Dim,fontSize = 14.sp)
+                    }
+                    Text(BuildConfig.VERSION_NAME,color = Dim,fontSize = 13.sp)
+                }
+                val tabs = listOf("开始" to Icons.Rounded.Home, "组件安装" to Icons.Rounded.Inventory2,
+                    "空间与手柄" to Icons.Rounded.SportsEsports, "网络" to Icons.Rounded.Language)
+                Row(Modifier.fillMaxWidth().clip(Pill).background(Color(0xff101f31)).padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    tabs.forEachIndexed { i,(name,image) ->
+                        Row(Modifier.weight(if (small && i in 1..2) 1.55f else 1f).clip(Pill)
+                            .background(if (tab == i) Color(0xff214359) else Color.Transparent)
+                            .clickable(role = Role.Tab) { tab = i }.heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.Center,verticalAlignment = Alignment.CenterVertically) {
+                            val ink = if (tab == i) Sea else Dim
+                            if (!small) {
+                                Icon(image,null,tint = ink,modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(name,color = ink,fontSize = if (small) 14.sp else 16.sp,fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                if (installing && tab != 1) {
+                    Text("组件安装中，查看进度",Modifier.fillMaxWidth().clickable { tab = 1 }.padding(10.dp),color = Sea)
+                }
+                key(tab) {
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 17.dp),
+                        verticalArrangement = Arrangement.spacedBy(15.dp)) {
+                        when (tab) {
+                            0 -> StartPage(host,facts,wide,checked && !installing && !facts.stopping) { tab = it }
+                            1 -> InstallPage(host,facts,install,other,wide,checked && !installing && !facts.running && !facts.stopping)
+                            2 -> SpacePage(host,wide,!installing && !facts.running && !facts.stopping,revision)
+                            3 -> NetworkPage(host,wide,revision)
+                        }
+                        Spacer(Modifier.height(5.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Group(title: String, icon: ImageVector, body: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(Block).background(Panel).border(1.dp,StrokeColor,Block)
+        .padding(19.dp),verticalArrangement = Arrangement.spacedBy(13.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(icon,null,tint = Sky,modifier = Modifier.size(23.dp))
+            Text(title,color = Ice,fontSize = 19.sp,fontWeight = FontWeight.SemiBold)
+        }
+        body()
+    }
+}
+
+@Composable
+private fun Split(wide: Boolean, left: @Composable () -> Unit, right: @Composable () -> Unit) {
+    if (wide) Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+        Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(15.dp)) { left() }
+        Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(15.dp)) { right() }
+    } else { left(); right() }
+}
+
+@Composable
+private fun Note(value: String, ink: Color = Dim) {
+    Text(value,color = ink,fontSize = 14.sp,lineHeight = 22.sp)
+}
+
+@Composable
+private fun Launch(label: String, icon: ImageVector, main: Boolean = false,
+                   enabled: Boolean = true, modifier: Modifier = Modifier, click: () -> Unit) {
+    Button(onClick = click, enabled = enabled, shape = Pill,
+        modifier = modifier.heightIn(min = 50.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = if (main) Sea else Color(0xff243e56),
+            contentColor = if (main) Night else Ice),
+        contentPadding = PaddingValues(horizontal = 14.dp,vertical = 10.dp)) {
+        Icon(icon,null,modifier = Modifier.size(21.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label,fontSize = 16.sp,fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, detail: String, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(Pill).clickable(enabled = enabled,role = Role.Switch) { change(!on) }
+        .padding(vertical = 3.dp),verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(label,color = if (enabled) Ice else Dim,fontSize = 16.sp,fontWeight = FontWeight.Medium)
+            if (detail.isNotEmpty()) Note(detail)
+        }
+        Switch(checked = on,onCheckedChange = null,enabled = enabled)
+    }
+}
+
+@Composable
+private fun StateLine(label: String, state: String, ok: Boolean) {
+    Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+            null,tint = if (ok) Sea else Dim,modifier = Modifier.size(18.dp))
+        Text(label,color = Ice,fontSize = 15.sp,modifier = Modifier.weight(1f))
+        Note(state,if (ok) Sea else Dim)
+    }
+}
+
+@Composable
+private fun Components(f: DeviceFacts) {
+    StateLine("Linux",if (f.linux) "已安装" else "待安装",f.linux)
+    StateLine("通用 Proton · ARM64",if (f.arm != null) "已安装" else "待安装",f.arm != null)
+    StateLine("VRChat · x86_64",when { f.scoped -> "已指定 11-14.8"; f.x64 -> "已安装"; else -> "可选" },f.scoped)
+    StateLine("Steam 客户端",if (f.steam) "已安装" else "待安装",f.steam)
+}
+
+@Composable
+private fun StartPage(host: PicoHubActivity, f: DeviceFacts, wide: Boolean, enabled: Boolean, go: (Int) -> Unit) {
+    val ready = f.ready && f.steam
+    var endSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    if (f.stopping || f.running) Group("游戏会话", Icons.Rounded.PowerSettingsNew) {
+        if (f.stopping) Note("正在退出游戏和 Steam，请稍等。", Hint)
+        else {
+            Note("关闭画面或回到普通窗口不会结束会话。要释放游戏占用的内存，请先保存进度，再结束会话。")
+            Launch("结束游戏并退出", Icons.Rounded.PowerSettingsNew, modifier = Modifier.fillMaxWidth()) {
+                endSessionId = SessionState.sessionId
+            }
+        }
+    }
+    endSessionId?.let { expectedId ->
+        AlertDialog(onDismissRequest = { endSessionId = null }, title = { Text("结束游戏并退出？") },
+            text = { Text("会退出当前游戏和 Steam。未保存的进度可能丢失。") },
+            confirmButton = { TextButton(onClick = { endSessionId = null; host.endPicoSession(expectedId) }) { Text("结束会话") } },
+            dismissButton = { TextButton(onClick = { endSessionId = null }) { Text("取消") } })
+    }
+    ChildProcessCard(host, f)
+    Box(Modifier.fillMaxWidth().clip(Block).background(Brush.horizontalGradient(listOf(
+        Color(0xff173556), Color(0xff175175), Color(0xff14616a))))) {
+        if (wide) Canvas(Modifier.matchParentSize()) {
+            val mid = Offset(size.width * .81f,size.height * .5f)
+            val w = minOf(size.width * .22f,size.height * .94f)
+            val h = w * .58f
+            rotate(-9f,mid) {
+                for (i in 4 downTo 0) {
+                    val pos = Offset(mid.x - w / 2 + w * i * .053f,mid.y - h / 2 - w * i * .024f)
+                    drawRoundRect(if (i == 0) Color(0xff143853) else Sea.copy(alpha = .07f),
+                        pos,Size(w,h),CornerRadius(w*.087f))
+                    drawRoundRect(Sea.copy(alpha = if (i == 0) .9f else .4f),pos,Size(w,h),
+                        CornerRadius(w*.087f),Stroke(w*.008f))
+                }
+                val triangle = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(mid.x-w*.055f,mid.y-h*.18f)
+                    lineTo(mid.x+w*.09f,mid.y)
+                    lineTo(mid.x-w*.055f,mid.y+h*.18f)
+                    close()
+                }
+                drawPath(triangle,Sea)
+            }
+        }
+        Column(Modifier.fillMaxWidth(if (wide) .64f else 1f).padding(23.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)) {
+            Note("PICO SPACE PRO    /    ARM64",Sea)
+            Text(when { f.running -> "继续当前会话"; ready -> "启动 Steam"; else -> "准备游戏环境" },
+                color = Ice,fontSize = 29.sp,fontWeight = FontWeight.Bold)
+            Note(when {
+                f.running -> "会话仍在运行。请先从 Steam 退出，再安装或替换组件。"
+                ready -> "双手柄大屏支持 Steam 主页和游戏的立体显示。普通窗口适合登录、下载和多任务。"
+                f.ready -> "还需要 Steam 客户端。可选择个人离线包，或从 Valve 下载。"
+                else -> "免 Root 运行。选择下载好的 ZIP，按提示安装后自动重启应用。"
+            },Ice)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment = Alignment.CenterVertically) {
+                Launch("双手柄大屏", Icons.Rounded.SportsEsports,
+                    true,enabled && (ready || f.running),Modifier.weight(1.1f)) { host.openClient("cinema") }
+                Launch("普通窗口", Icons.Rounded.DesktopWindows,
+                    false,enabled && (ready || f.running),Modifier.weight(1f)) { host.openClient("steam") }
+            }
+            if (!ready && !f.running)
+                Launch("安装组件",Icons.Rounded.FolderOpen,true,enabled,Modifier.fillMaxWidth()) { go(1) }
+        }
+    }
+    Group("头显麦克风", Icons.Rounded.Mic) {
+        val granted = PicoFeatures.granted(host, android.Manifest.permission.RECORD_AUDIO)
+        val micEnabled = SessionPrefs.micEnabled(host)
+        SwitchRow("启用头显麦克风", "使用 PICO 麦克风输入 Steam 和 VRChat；重新启动会话后生效。", granted && micEnabled,
+            enabled = !f.running && !f.stopping) { host.setHeadsetMicrophone(it) }
+        StateLine("系统录音权限", if (granted) "已授权" else "未授权", granted)
+        if (!granted && SessionPrefs.micAsked(host)) {
+            TextButton(onClick = host::appSettings) { Text("打开系统应用权限") }
+        }
+        Note(if (f.running) "请先结束游戏会话再修改。" else "游戏内选择 DirectAudioMic（实际麦克风）；不要选择 AAudioSink.monitor（播放声音监听）。")
+    }
+    Split(wide,{
+        Group("游戏入口",Icons.Rounded.VideogameAsset) {
+            Launch("游戏库与完整配置",Icons.Rounded.GridView,enabled = enabled,modifier = Modifier.fillMaxWidth()) { host.openClient("library") }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Launch("SteamVR",Icons.Rounded.ViewInAr,enabled = enabled && ready && !f.running,modifier = Modifier.weight(1f)) {
+                    host.openClient("steamvr")
+                }
+                Launch("VRChat",Icons.Rounded.Groups,enabled = enabled && ready && !f.running,modifier = Modifier.weight(1f)) {
+                    host.openClient("vrc")
+                }
+            }
+            Note("先在 Steam 中安装 SteamVR 和原版 VRChat。需要 VR 模式时先进入 SteamVR。")
+        }
+    },{
+        Group("运行环境",Icons.Rounded.Inventory2) {
+            Components(f)
+            Launch("管理组件与更新",Icons.Rounded.Tune,modifier = Modifier.fillMaxWidth()) { go(1) }
+        }
+    })
+    CommandDiagnosticsCard(host, f.agentCommands)
+}
+
+internal enum class PicoChildProcessAction { NONE, FIX, RESTORE }
+
+internal fun picoChildProcessAction(status: PhantomProcessStatus?, running: Boolean): PicoChildProcessAction = when {
+    running || status == null -> PicoChildProcessAction.NONE
+    PhantomProcessLimit.blocksSteam(status) -> PicoChildProcessAction.FIX
+    status == PhantomProcessStatus.DISABLED -> PicoChildProcessAction.RESTORE
+    else -> PicoChildProcessAction.NONE
+}
+
+@Composable
+private fun ChildProcessCard(host: PicoHubActivity, f: DeviceFacts) {
+    var details by rememberSaveable { mutableStateOf(false) }
+    val status = f.phantomStatus
+    val action = picoChildProcessAction(status, f.running || f.stopping)
+    Group("启动前检查 · 子进程", Icons.Rounded.CheckCircle) {
+        StateLine("Android 子进程限制", when (status) {
+            null -> "检查中…"
+            PhantomProcessStatus.UNCOUNTED -> "原生模式，系统仍可能回收进程"
+            PhantomProcessStatus.NOT_APPLICABLE -> "此系统无需调整"
+            PhantomProcessStatus.DISABLED -> "系统限制已关闭"
+            PhantomProcessStatus.ENABLED -> "限制开启"
+            PhantomProcessStatus.UNSET -> "系统默认，未明确关闭"
+            PhantomProcessStatus.UNREADABLE -> "暂时无法确认"
+        }, status != null && !PhantomProcessLimit.blocksSteam(status))
+        Note(when {
+            status == null -> "正在读取设置；不会自动修改。"
+            f.stopping -> "会话正在退出，请稍等。"
+            f.running -> "会话正在运行。如需改系统设置，请先退出会话。"
+            action == PicoChildProcessAction.FIX -> "当前启动方式需要系统明确关闭该限制。普通原生模式通常无需改；PRoot 诊断模式需要检查。"
+            action == PicoChildProcessAction.RESTORE -> "当前可启动。若只是为排错临时关闭，结束 PRoot 调试并回到原生模式后可恢复系统限制。"
+            status == PhantomProcessStatus.UNCOUNTED -> "可以直接启动。如果 Steam 在游戏启动时退出，可先尝试下方的 Linux 精简选项。"
+            else -> "可以直接启动。"
+        }, if (action == PicoChildProcessAction.FIX) Hint else Dim)
+        if (action != PicoChildProcessAction.NONE) {
+            val restore = action == PicoChildProcessAction.RESTORE
+            Launch(when { details -> "收起步骤"; restore -> "查看如何恢复限制"; else -> "查看设置步骤" }, Icons.Rounded.Tune,
+                main = !restore, modifier = Modifier.fillMaxWidth()) { details = !details }
+            if (details) {
+                Note(if (restore) "只在不用 PRoot 后恢复。命令会重新开启系统的子进程监控。"
+                    else "关闭后会影响头显上的所有应用，可能允许更多后台子进程。只在当前模式确实需要时改。", Hint)
+                Note(if (PhantomProcessLimit.hasDeveloperToggle())
+                    if (restore) "1. 打开头显开发者选项，把「停止限制子进程」关掉（即恢复限制）。"
+                    else "1. 打开头显开发者选项，把「停止限制子进程」打开（即关闭限制）。"
+                else "1. 某些系统没有子进程开关；未找到时使用下面的电脑 ADB 方式。")
+                Launch("打开头显开发者选项", Icons.Rounded.Settings, modifier = Modifier.fillMaxWidth()) {
+                    host.openChildDeveloperSettings()
+                }
+                Note("2. 没有该选项时：在已用 ADB 连接头显的电脑终端运行下方命令。头显剪贴板不会自动同步到电脑，可按屏幕抄写。")
+                val command = PhantomProcessLimit.adbCommand(enabled = restore)
+                androidx.compose.foundation.text.selection.SelectionContainer { Note(command, Ice) }
+                Launch("复制 ADB 命令（不执行）", Icons.Rounded.ContentCopy, modifier = Modifier.fillMaxWidth()) {
+                    host.copyChildProcessCommand(restore)
+                }
+                Note("3. 返回此页会自动重查。一直留在此页的话，点击下方重查。")
+            }
+        }
+        TextButton(onClick = host::refreshFacts) { Text("重新检查") }
+    }
+}
+
+@Composable
+private fun CommandDiagnosticsCard(host: PicoHubActivity, enabled: Boolean) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    Group("开发者诊断", Icons.Rounded.Terminal) {
+        StateLine("droiddeckctl", if (enabled) "已授权" else "未授权", enabled)
+        Note("只在排查 VRChat 等问题时按需开启，与头显开发者模式、USB 调试和启动正常游戏无关。")
+        TextButton(onClick = { if (enabled) host.setDiagnosticCommands(false) else confirm = true }) {
+            Text(if (enabled) "关闭命令行诊断" else "授权命令行诊断…")
+        }
+    }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("允许 droiddeckctl？") },
+        text = { Text("已授权的 ADB 调试端可控制 DroidDeck 会话、执行会话内命令、发送输入及读取日志。此权限会保持开启，排查完可在这里关闭。") },
+        confirmButton = { TextButton(onClick = { confirm = false; host.setDiagnosticCommands(true) }) { Text("允许") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
+}
+
+@Composable
+private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.Progress,
+                        jobs: Map<Onboarding.Step,Onboarding.Progress>, wide: Boolean, allowed: Boolean) {
+    val failures by Onboarding.failed.collectAsState()
+    val step = jobs.values.firstOrNull()
+    if (p.stage.isNotEmpty() || step != null || failures[Onboarding.Step.STEAM] != null || f.running) {
+        Group(if (p.running || step != null) "正在安装" else "安装状态",Icons.Rounded.Info) {
+            val percent = step?.percent ?: p.percent
+            val msg = when {
+                f.running -> "请先退出当前游戏会话，保留已有数据后再安装。"
+                step != null -> step.label
+                p.stage.isNotEmpty() -> p.stage
+                else -> "Steam 下载未完成，可重新下载或选择个人离线包。"
+            }
+            Note(msg, if (p.failed) Hint else Ice)
+            if (step != null || p.running) {
+                if (percent < 0) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                else {
+                    LinearProgressIndicator(progress = { percent.coerceIn(0,100)/100f }, modifier = Modifier.fillMaxWidth())
+                    Note("$percent%")
+                }
+            }
+        }
+    }
+    Split(wide,{
+        Group("自主导入",Icons.Rounded.FolderOpen) {
+            Note("无需解压。选择网盘下载的 ZIP，或从文件管理器分享到此应用。也可多选 .tar.zst 和 .tar.gz。校验安装成功后自动重新打开应用。")
+            Launch("选择本地安装包",Icons.Rounded.FileOpen,true,allowed,Modifier.fillMaxWidth()) { host.pick() }
+            Launch("扫描下载目录和应用目录",Icons.Rounded.Search,enabled = allowed,modifier = Modifier.fillMaxWidth()) {
+                PicoPackages.scan(host)
+            }
+            Note("扫描时请保留原文件名。应用专用目录为 Android/data/${host.packageName}/files/pico-import。")
+            if (!f.storage) {
+                TextButton(onClick = { host.storageSettings() }) { Text("下载目录不可见时，查看文件访问权限") }
+            }
+        }
+        Group("联网安装",Icons.Rounded.CloudDownload) {
+            Note("仅补齐缺失项。Linux 和 Proton 来自 DroidDeck，Steam 来自 Valve。")
+            Launch("补齐 Linux 和双版本 Proton",Icons.Rounded.Download,enabled = allowed,modifier = Modifier.fillMaxWidth()) {
+                PicoPackages.repair(host,withVrChat = true)
+            }
+            Launch(if (f.steam) "Steam 已就绪" else "下载 Steam 客户端",Icons.Rounded.Download,
+                enabled = allowed && f.linux && !f.steam,modifier = Modifier.fillMaxWidth()) { host.getSteam() }
+        }
+    },{
+        Group("已安装组件",Icons.Rounded.Inventory2) {
+            Components(f)
+            GameCompatibilityButton(host, allowed && f.steam && f.linux)
+            Note("可用空间 ${f.free} GiB。四合一包仅供本人使用，首次登录和必要更新仍需联网。")
+            if (f.scoped) Launch("恢复 VRChat 原有设置",Icons.Rounded.Undo,enabled = allowed) { host.restore() }
+        }
+        Group("更新偏好",Icons.Rounded.Settings) {
+            SwitchRow("自动更新","控制 DroidDeck 和运行组件的后台更新。默认关闭。",
+                PicoFeatures.automaticUpdates(host),allowed) { host.updates(it) }
+            Note("手动导入的 Proton 版本单独保留。Steam 客户端和游戏由 Valve 管理，联网时仍可能要求升级。")
+        }
+    })
+}
+
+@Composable
+private fun Choices(label: String, options: List<Pair<Int,String>>, value: Int, selected: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Note(label)
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            options.forEach { (option,caption) ->
+                val current = value == option
+                Box(Modifier.clip(Pill).background(if (current) Sea else Color(0xff243e56))
+                    .clickable(role = Role.RadioButton) { selected(option) }.heightIn(min = 46.dp).widthIn(min = 46.dp)
+                    .padding(horizontal = 12.dp),contentAlignment = Alignment.Center) {
+                    Text(caption,color = if (current) Night else Ice,fontSize = 15.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, revision: Int) {
+    val prefs = remember(host,revision) { PicoFeatures.prefs(host) }
+    val probe by PicoFeatures.lastTest.collectAsState()
+    val useXbox = SessionPrefs.steamController(host) == SessionPrefs.CONTROLLER_XBOX360
+    @Composable fun setting(key: String, label: String, help: String, permission: String? = null, default: Boolean = false) {
+        val checked = prefs.getBoolean(key,default) && (permission == null || PicoFeatures.available(host,permission))
+        SwitchRow(label,help,checked) { host.chooseSetting(key,it,permission) }
+    }
+    Split(wide,{
+        Group("大屏画面",Icons.Rounded.DesktopWindows) {
+            setting("stereo","2D 转 3D","使用本机深度估计。边缘可能有重影，感觉不适时可随时关闭。")
+            if (prefs.getBoolean("stereo",false)) {
+                Choices("立体强度",(1..6).map { it to it.toString() },prefs.getInt("depth",3)) {
+                    host.updateSettings(mapOf("depth" to it))
+                }
+                Choices("零视差平面",listOf(30 to "30%",50 to "50%",70 to "70%"),prefs.getInt("plane",50)) {
+                    host.updateSettings(mapOf("plane" to it))
+                }
+            }
+            setting("wideFocus","大屏注视清晰区","只作用于头显合成，不改变游戏渲染。开启后周边降低清晰度；关闭或失去眼动时保留全屏清晰。",PicoFeatures.EYES)
+            if (prefs.getBoolean("wideFocus",false)) {
+                Choices("清晰区宽度",listOf(60 to "60%",72 to "72%",82 to "82%"),prefs.getInt("radius",72)) {
+                    host.updateSettings(mapOf("radius" to it))
+                }
+            }
+            Note("进入大屏后也可用下方控制面板实时调整。")
+        }
+        Group("双手柄与补键",Icons.Rounded.SportsEsports) {
+            StateLine("虚拟手柄",if (useXbox) "Xbox 360" else "其他模式",useXbox)
+            if (!useXbox) Launch("切换为 Xbox 360",Icons.Rounded.SportsEsports,true,allowed) { host.xbox() }
+            Note("左右摇杆及按压对应 LS / RS 和 L3 / R3。扳机对应 LT / RT，侧握对应 LB / RB，X、Y、A、B 保持原位。")
+            Note("在双手柄大屏内用左摇杆或方向键选择，A 确认、B 返回。游戏获得焦点时自动切回 Xbox。可在下方面板切换模式。")
+            Note("普通窗口使用系统指针。顶部可打开补键，或直接切到双手柄大屏。")
+            Launch("打开手柄自检",Icons.Rounded.Gamepad,enabled = allowed,modifier = Modifier.fillMaxWidth()) { host.test(false) }
+        }
+    },{
+        if (PicoFeatures.headset()) PicoControllerAlignmentCard(host, allowed, revision)
+        Group("SteamVR 与 VRChat",Icons.Rounded.ViewInAr) {
+            if (PicoFeatures.headset()) {
+                Choices("VRChat 游戏渲染比例", listOf(
+                    0 to "跟随 SteamVR", 75 to "75%", 60 to "60%", 45 to "45%"
+                ), PicoVrChatPerformance.scale(prefs.getInt(PicoVrChatPerformance.KEY, PicoVrChatPerformance.AUTO))) {
+                    host.updateSettings(mapOf(PicoVrChatPerformance.KEY to it))
+                }
+                Note("比例越低，游戏请求绘制的像素越少，远处文字也可能变模糊。仅对 VRChat 生效，重启 SteamVR 后应用。")
+                setting(PicoVrChatPerformance.MONITOR, "显示 VRChat 提交帧率",
+                    "仅在本机统计游戏提交的新帧和耗时。退出后可在这里查看上次有效样本。", default = PicoVrChatPerformance.DEFAULT_MONITOR)
+                if (prefs.getBoolean(PicoVrChatPerformance.MONITOR,PicoVrChatPerformance.DEFAULT_MONITOR)) {
+                    val recent by PicoVrChatPerformance.last.collectAsState()
+                    val data = recent
+                    fun value(n: Double?, unit: String) = n?.let { "%.1f".format(java.util.Locale.ROOT,it) + unit } ?: "暂无数据"
+                    StateLine("游戏提交帧率",value(data?.submits, " FPS"), data?.submits != null)
+                    if (data != null) {
+                        Note("连续采样 ${value(data.seconds," 秒")}  ·  场景 GPU ${value(data.gpu," ms")}  ·  应用 CPU ${value(data.cpu," ms")}")
+                    }
+                }
+            }
+            if (PicoFeatures.headset()) setting("steamVrEye","将视线共享给 SteamVR（实验）","仅向支持的 SteamVR 应用提供眼动输入；与注视分区、OSC 独立，不提高帧率。需要系统眼动权限，重新进入 SteamVR 生效。",PicoFeatures.EYES)
+            if (PicoFeatures.headset()) {
+                setting(PicoVrChatVrs.ENABLED, "VRChat 硬件 VRS（头显合成）",
+                    "识别到 VRChat 的双眼画面后，中央按 1×1、外围按 2×2 着色。仅改变头显合成，游戏自身仍按原分辨率绘制。重新进入 SteamVR 生效。",
+                    default = PicoVrChatVrs.DEFAULT_ENABLED)
+                if (prefs.getBoolean(PicoVrChatVrs.ENABLED, PicoVrChatVrs.DEFAULT_ENABLED)) {
+                    setting(PicoVrChatVrs.GAZE, "清晰区跟随眼动",
+                        "关闭时固定在中央。开启后视线只用于本机合成，丢失追踪时恢复全清晰。无需开启 OSC 或共享眼动。",
+                        PicoFeatures.EYES, default = PicoFeatures.granted(host, PicoFeatures.EYES))
+                    val last by PicoVrChatVrs.last.collectAsState()
+                    val result = last
+                    val status = when {
+                        prefs.getBoolean(PicoVrChatVrs.GAZE, false) && !PicoFeatures.granted(host,PicoFeatures.EYES) -> "等待眼动权限"
+                        result == null -> "待检测"
+                        !result.verified -> "硬件校验未通过，已恢复全清晰"
+                        result.scene == 0 -> "硬件通过，未检测到 VRChat 双眼帧"
+                        result.applied == 0 -> "已识别画面，暂未应用"
+                        else -> (if (result.dynamic) "眼动" else "固定") + " · 已应用 ${result.applied} / ${result.scene} 帧"
+                    }
+                    StateLine("上次合成检测", status, (result?.applied ?: 0) > 0 && result?.verified == true)
+                    Note("与下方的注视清晰区共用范围设置。VRChat 双眼画面优先使用 VRS，两种效果不会叠加。")
+                }
+            }
+            setting("vrFocus","SteamVR 注视清晰区（头显合成）","只在头显合成时降低外圈清晰度，不降低 VRChat 等游戏自身的渲染负载。眼动无效时恢复全画面。",PicoFeatures.EYES)
+            if (PicoFeatures.headset() && (BuildConfig.DEBUG || prefs.getBoolean("localVrsEye",false)))
+                setting("localVrsEye","独立 VRS 测试程序眼动输出","仅供本机独立实验程序使用。使用上方的 VRChat 合成无需开启此项。",PicoFeatures.EYES)
+            if (PicoFeatures.headset()) {
+                Choices("SteamVR 每眼游戏渲染建议", listOf(
+                    PicoSteamVrRenderTarget.REDUCED to "1920×1800（默认）",
+                    PicoSteamVrRenderTarget.PERFORMANCE to "1600×1500（性能）",
+                    PicoSteamVrRenderTarget.LOW to "1280×1200（低负载）",
+                    PicoSteamVrRenderTarget.NATIVE to "原生建议"
+                ), PicoSteamVrRenderTarget.clean(prefs.getInt(PicoSteamVrRenderTarget.KEY, PicoSteamVrRenderTarget.REDUCED))) {
+                    host.updateSettings(mapOf(PicoSteamVrRenderTarget.KEY to it))
+                }
+                Note("下次启动 SteamVR 生效。部分游戏会自行选择分辨率。低负载档可减少游戏渲染的像素，画面会稍模糊，头显视野不变。")
+                Choices("SteamVR 头显刷新率", listOf(0 to "系统默认", 72 to "72 Hz", 90 to "90 Hz"),
+                    PicoSteamVrRefreshRate.clean(prefs.getInt(PicoSteamVrRefreshRate.KEY, PicoSteamVrRefreshRate.defaultValue))) {
+                    host.updateSettings(mapOf(PicoSteamVrRefreshRate.KEY to it))
+                }
+                Note("只请求头显运行时支持的刷新档，重新进入 SteamVR 生效；不支持时保持实际当前档。")
+                Choices("VRChat（仅 VR 模式）帧率上限", listOf(0 to "默认", 36 to "36 FPS", 45 to "45 FPS"),
+                    PicoVrChatFps.clean(prefs.getInt(PicoVrChatFps.KEY, PicoVrChatFps.defaultValue))) {
+                    host.updateSettings(mapOf(PicoVrChatFps.KEY to it))
+                }
+                Note("仅 SteamVR 已启动且未选择 --no-vr 时添加 VRChat 官方帧率上限；下一次启动 Steam 生效。不覆盖其他自定义启动参数。")
+                if (prefs.getBoolean("vrFocus", false) || prefs.getBoolean(PicoVrChatVrs.ENABLED, PicoVrChatVrs.DEFAULT_ENABLED)) {
+                    Choices("SteamVR 注视清晰区", listOf(
+                        PicoSteamVrRenderTarget.FOCUS_REFERENCE to "均衡 33×31%",
+                        PicoSteamVrRenderTarget.FOCUS_SLIM to "偏窄 29×33%",
+                        PicoSteamVrRenderTarget.FOCUS_WIDE to "宽 50×50%"
+                    ), PicoSteamVrRenderTarget.focusRange(prefs.getInt(PicoSteamVrRenderTarget.FOCUS_RANGE_KEY,
+                        PicoSteamVrRenderTarget.FOCUS_REFERENCE))) {
+                        host.updateSettings(mapOf(PicoSteamVrRenderTarget.FOCUS_RANGE_KEY to it))
+                    }
+                    Note("按每眼投影宽×高计算，前两档参考 PimaxXR / Varjo 的公开设置。重新进入沉浸模式后生效。")
+                }
+                if (prefs.getBoolean("vrFocus", false)) {
+                    Choices("SteamVR 注视点外围分辨率", listOf(2 to "1/2", 3 to "1/3（默认）", 4 to "1/4"),
+                        PicoSteamVrRenderTarget.peripheral(prefs.getInt(PicoSteamVrRenderTarget.PERIPHERY_KEY,
+                            PicoSteamVrRenderTarget.PERIPHERY_DEFAULT))) {
+                        host.updateSettings(mapOf(PicoSteamVrRenderTarget.PERIPHERY_KEY to it))
+                    }
+                    Note("仅降低头显合成中的外围采样尺寸，不降低游戏渲染分辨率；丢失有效眼动时自动显示全画面。")
+                }
+            }
+            setting("opticalHands","手势和手指骨骼","将有效关节交给本机 SteamVR。开启系统手部追踪，放下手柄后抬起双手。",PicoFeatures.HANDS)
+            HorizontalDivider(color = StrokeColor)
+            Note("以下功能只向本机 VRChat 的 OSC 端口发送数据。请在 VRChat 操作菜单开启 OSC。",Sky)
+            setting("eyeOsc","视线方向","驱动虚拟形象的眼睛。",PicoFeatures.EYES)
+            setting("faceOsc","面部捕捉","使用头显表情数据，需兼容的虚拟形象。",PicoFeatures.FACE)
+            setting(PicoFeatures.LEGACY_ENABLED_KEY,"旧版 VRCFaceTracking v2","仅发送你指定的模型参数，不发送原生面追包。")
+            if (prefs.getBoolean(PicoFeatures.LEGACY_ENABLED_KEY,false)) {
+                var legacyNames by rememberSaveable {
+                    mutableStateOf(prefs.getString(PicoFeatures.LEGACY_NAMES_KEY,"").orEmpty())
+                }
+                var legacySaved by rememberSaveable { mutableStateOf(false) }
+                OutlinedTextField(value = legacyNames, onValueChange = {
+                    legacyNames = it.take(4096)
+                    legacySaved = false
+                }, label = { Text("模型的 v2 参数（每行一个）") },
+                    placeholder = { Text("FT/v2/JawOpen") }, modifier = Modifier.fillMaxWidth(), maxLines = 5)
+                TextButton(onClick = {
+                    prefs.edit().putString(PicoFeatures.LEGACY_NAMES_KEY,legacyNames).apply()
+                    legacySaved = true
+                }) { Text(if (legacySaved) "已保存，重新进入 VR 生效" else "保存模型参数") }
+                Note("从模型 OSC 配置复制确切输入地址。Float 直接填；Bool 地址加 Bool: 前缀，并填齐该参数组的所有位。仅支持已列出的 v2 表达，不支持 v1 或 Int。")
+            }
+            setting("bodyOsc","腿环与全身追踪","先在系统配对并校准腿环，再到 VRChat 校准全身追踪。")
+            if (prefs.getBoolean("bodyOsc",false)) setting("extraJoints","额外关节","有有效数据时加入双膝、胸部和双肘。")
+            Note("更改后请重新进入对应的空间模式。")
+        }
+        Group("Steam Linux 精简（实验）",Icons.Rounded.Settings) {
+            SwitchRow("息屏后保留 Steam 5 分钟",
+                "后台行为选「原生」时，短暂摘下头显可继续启动游戏。头显仍会息屏，期间耗电可能增加。手动暂停始终生效。",
+                prefs.getBoolean(PicoScreenGrace.KEY,true)) { host.chooseSetting(PicoScreenGrace.KEY,it) }
+            setting(PicoLinuxSlim.ONE_XWAYLAND,"使用单个 Xwayland",
+                "少开一个 X11 显示进程。若 Steam 界面、游戏窗口或焦点异常，请关闭后重开会话。")
+            setting(PicoLinuxSlim.DISABLE_CAPTURE,"关闭 Steam 视频采集",
+                "不启动录屏和远程畅玩的画面采集；不修改游戏声音或语音。需要 Steam 录制或远程畅玩时请保持关闭。")
+            setting(PicoLinuxSlim.HIDE_VR_DASHBOARD,"隐藏 SteamVR 仪表板",
+                "默认保留 SteamVR 菜单。开启后尝试阻止仪表板自动打开，网页进程仍可能运行。")
+            Note("更改后请重启 Steam。PICO 默认在游戏退出后保留 Steam，可在会话选项中更改。")
+        }
+        Group("追踪自检",Icons.Rounded.Sensors) {
+            Note("只在头显检查有效帧，不保存关节值，不发送 OSC。请按提示授予所需权限。")
+            Launch("开始本机自检",Icons.Rounded.PlayArrow,true,allowed,Modifier.fillMaxWidth()) { host.test(true) }
+            probe?.let { test ->
+                StateLine("双手柄",if (test.hands == 3) "已识别" else "尚未同时识别",test.hands == 3)
+                StateLine("立体深度",if (test.depth) "已生成" else "未检测到",test.depth)
+                listOf(2 to "视线",4 to "表情",8 to "腰和双脚",64 to "左手关节",128 to "右手关节",
+                    256 to "捏合",512 to "握拳").forEach { (bit,label) ->
+                    val ok = test.live and bit != 0
+                    StateLine(label,when { ok -> "已检测"; test.ready and bit != 0 -> "等待有效帧"; else -> "未启用或不支持" },ok)
+                }
+            }
+            TextButton(onClick = { host.appSettings() }) { Text("查看系统权限") }
+        }
+    })
+}
+
+@Composable
+private fun PicoControllerAlignmentCard(host: PicoHubActivity, allowed: Boolean, revision: Int) {
+    val setting = remember(host, revision) { PicoControllerAlignment.read(host) }
+    var show by rememberSaveable { mutableStateOf(false) }
+    Group("SteamVR · 手柄对齐", Icons.Rounded.Gamepad) {
+        StateLine("手动补偿", if (setting.enabled) "已开启" else "关闭（原始追踪）", setting.enabled)
+        Note("用于校对实体手柄和 SteamVR 里的兼容模型。只移动游戏中的手柄，不移动头部或房间原点。默认不补偿。")
+        Launch("调整左右手柄", Icons.Rounded.Tune, enabled = allowed, modifier = Modifier.fillMaxWidth()) { show = true }
+        if (!allowed) Note("先退出 SteamVR 和当前会话，再修改。")
+    }
+    if (show && allowed) {
+        var draft by remember(setting) { mutableStateOf(setting) }
+        var right by remember { mutableStateOf(false) }
+        val values = if (right) draft.right else draft.left
+        AlertDialog(onDismissRequest = { show = false }, title = { Text("手柄对齐（实验）") }, text = {
+            Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SwitchRow("开启手动补偿", "仅物理手柄；光学手部追踪不应用。", draft.enabled) { draft = draft.copy(enabled = it) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilterChip(selected = !right, onClick = { right = false }, label = { Text("左手") })
+                    FilterChip(selected = right, onClick = { right = true }, label = { Text("右手") })
+                }
+                Note("每次只调一轴，先试 5 mm 或 5°。按手柄本地轴：+X 向右，+Y 向上，−Z 向前。保存后下次进入 SteamVR 生效。")
+                val labels = listOf("左右 X", "上下 Y", "前后 Z", "绕 X", "绕 Y", "绕 Z")
+                labels.forEachIndexed { axis, label ->
+                    val limits = PicoControllerAlignment.range(axis)
+                    val suffix = if (axis < 3) " mm" else "°"
+                    fun update(next: Int) {
+                        val updated = values.toMutableList().also { it[axis] = PicoControllerAlignment.limit(axis, next) }
+                        draft = if (right) draft.copy(right = updated) else draft.copy(left = updated)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("$label：${values[axis]}$suffix", modifier = Modifier.weight(1f))
+                        TextButton(enabled = draft.enabled && values[axis] > limits.first,
+                            onClick = { update(values[axis] - 1) }) { Text("−1") }
+                        TextButton(enabled = draft.enabled && values[axis] < limits.last,
+                            onClick = { update(values[axis] + 1) }) { Text("+1") }
+                    }
+                    Slider(value = values[axis].toFloat(), onValueChange = { update(kotlin.math.round(it).toInt()) },
+                        valueRange = limits.first.toFloat()..limits.last.toFloat(), enabled = draft.enabled)
+                }
+                TextButton(onClick = { draft = PicoControllerAlignment.Setting() }) { Text("左右归零并关闭补偿") }
+            }
+        }, confirmButton = { TextButton(onClick = { host.saveControllerAlignment(draft); show = false }) { Text("保存") } },
+            dismissButton = { TextButton(onClick = { show = false }) { Text("取消") } })
+    }
+}
+
+@Composable
+private fun NetworkPage(host: PicoHubActivity, wide: Boolean, revision: Int) {
+    val state by PicoClash.status.collectAsState()
+    val clash by PicoClash.overview.collectAsState()
+    var network by remember { mutableStateOf(PicoNetwork.Local()) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var reveal by remember { mutableStateOf(false) }
+    val uu = remember(revision) { PicoNetwork.installed(host,PicoNetwork.UU) }
+    val box = remember(revision) { PicoNetwork.installed(host,PicoNetwork.ROUTER) }
+    LaunchedEffect(revision,state.connected,refresh) {
+        do {
+            network = withContext(Dispatchers.IO) { runCatching { PicoNetwork.local(host) }.getOrDefault(PicoNetwork.Local()) }
+            if (!state.connected) break
+            Unit
+            delay(3000)
+        } while (true)
+    }
+    Split(wide,{
+        Group("UU 主机加速 · 路由器与加速盒",Icons.Rounded.Router) {
+            StateLine("头显网络",network.type,network.available)
+            StateLine("系统 VPN",if (network.vpn) "已连接" else "未连接",!network.vpn)
+            Note("将头显连接到已启用 UU 插件的路由器或加速盒。用手机打开 UU 主机加速 App，检查这台设备是否出现在列表。")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Launch(if (reveal) "隐藏地址" else "显示地址",Icons.Rounded.Visibility,enabled = network.available) { reveal = !reveal }
+                Launch("刷新",Icons.Rounded.Refresh) { refresh++ }
+            }
+            if (reveal && network.available) {
+                StateLine("头显 IPv4",network.ip ?: "暂不可用",network.ip != null)
+                StateLine("网关",network.gateway ?: "暂不可用",network.gateway != null)
+            }
+            Note("若手机端有对应设备，可对照头显地址选择游戏。支持的设备类型、游戏与加速状态以 UU 显示为准。",Sky)
+            if (network.vpn) Note("当前 VPN 可能改变路由器看到的流量。请确认要使用的连接方式。",Hint)
+            Note("Steam 的掌机界面不会改变路由器识别到的硬件。若设备未列出，请在 UU 中反馈 PICO 兼容性。")
+        }
+        Group("网易 UU 官方入口",Icons.Rounded.Speed) {
+            Note("账号、会员、可用节点和实际线路由 UU 提供。")
+            Launch(if (uu) "打开 UU 加速器" else "前往 UU 官网",Icons.Rounded.OpenInNew,true,modifier = Modifier.fillMaxWidth()) {
+                if (!PicoNetwork.openUu(host,PicoNetwork.UU)) host.notifyUser("请在浏览器访问 uu.163.com")
+            }
+            if (box) Launch("打开 UU 主机加速",Icons.Rounded.Router,modifier = Modifier.fillMaxWidth()) {
+                if (!PicoNetwork.openUu(host,PicoNetwork.ROUTER)) host.notifyUser("无法打开 UU")
+            }
+        }
+    },{
+        Group("Clash VPN",Icons.Rounded.VpnLock) {
+            Note("内置 Mihomo 核心，仅代理 DroidDeck（含 Steam 游戏），需要系统 VPN 授权。")
+            StateLine("状态",state.phase,state.connected)
+            var showImport by remember { mutableStateOf(false) }
+            var chooseGroup by remember { mutableStateOf(false) }
+            var chooseNode by remember { mutableStateOf(false) }
+            var groupName by remember { mutableStateOf("") }
+            var forget by remember { mutableStateOf(false) }
+            val group = clash.groups.firstOrNull { it.name == groupName } ?: clash.groups.firstOrNull()
+            val editable = !state.connected && !state.busy
+            if (state.ready || state.connected) {
+                StateLine("配置来源",if (clash.subscribed) "URL 订阅" else "本地 YAML",true)
+                if (clash.updated > 0) {
+                    val date = remember(clash.updated) {
+                        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(clash.updated))
+                    }
+                    Note("最近导入 / 更新：$date")
+                }
+                if (clash.globalOnly) Note("全局节点模式：不使用远程规则和提供器。",Sky)
+                if (group != null) {
+                    StateLine("代理组",group.name,true)
+                    StateLine("当前节点",clash.selected[group.name] ?: "未选择",true)
+                    if (clash.groups.size > 1)
+                        Launch("选择代理组",Icons.Rounded.List,enabled = editable,modifier = Modifier.fillMaxWidth()) { chooseGroup = true }
+                    Launch("选择节点",Icons.Rounded.Tune,enabled = editable,modifier = Modifier.fillMaxWidth()) { chooseNode = true }
+                    if (state.connected) Note("断开后可选择其他节点，再重新连接。")
+                } else Note("此配置未包含手动选择代理组。")
+            }
+            if (!state.connected) {
+                Launch("从 URL 导入订阅",Icons.Rounded.Link,true,!state.busy,Modifier.fillMaxWidth()) { showImport = true }
+                if (clash.subscribed)
+                    Launch("更新订阅",Icons.Rounded.Refresh,enabled = !state.busy,modifier = Modifier.fillMaxWidth()) { PicoClash.refresh(host) }
+                Launch("导入本地 YAML",Icons.Rounded.FileOpen,enabled = !state.busy,modifier = Modifier.fillMaxWidth()) { host.pick(true) }
+                if (network.vpn) Note("当前已有 VPN，连接前请先断开。",Hint)
+                Launch("连接 VPN",Icons.Rounded.VpnLock,true,state.ready && !state.busy && !network.vpn,Modifier.fillMaxWidth()) { host.connectVpn() }
+                if (state.ready) Launch("删除订阅 / 配置",Icons.Rounded.DeleteOutline,enabled = !state.busy) { forget = true }
+            } else {
+                Launch("断开 VPN",Icons.Rounded.LinkOff,enabled = !state.busy,modifier = Modifier.fillMaxWidth()) { PicoClash.disconnect(host) }
+            }
+            if (showImport) {
+                var url by remember { mutableStateOf("") }
+                var visible by remember { mutableStateOf(false) }
+                var globalOnly by remember { mutableStateOf(false) }
+                AlertDialog(onDismissRequest = { showImport = false },
+                    title = { Text("导入 Clash 订阅") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("粘贴服务商提供的 HTTPS Clash / Mihomo YAML 订阅链接。链接可能包含账号令牌，请勿分享。")
+                            OutlinedTextField(value = url, onValueChange = { if (it.length <= 8192) url = it },
+                                label = { Text("订阅 URL") }, singleLine = true,
+                                visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                                trailingIcon = { IconButton(onClick = { visible = !visible }) {
+                                    Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,"显示或隐藏链接")
+                                } })
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = globalOnly,onCheckedChange = { globalOnly = it })
+                                Text("全局节点模式（仅内联节点，忽略规则）")
+                            }
+                            Text("若规则集或远程规则不兼容，可选择全局节点模式。纯远程节点提供器暂不支持。")
+                        }
+                    },
+                    confirmButton = { TextButton(enabled = runCatching { PicoClashSubscription.validate(url) }.isSuccess,
+                        onClick = {
+                            PicoClash.subscribe(host,url,globalOnly)
+                            url = ""
+                            showImport = false
+                        }) { Text("下载并导入") } },
+                    dismissButton = { TextButton(onClick = { showImport = false }) { Text("取消") } })
+            }
+            if (chooseGroup) SearchChoiceDialog("选择代理组",clash.groups.map { it.name },group?.name,
+                { chooseGroup = false }) { groupName = it; chooseGroup = false }
+            if (chooseNode && group != null) SearchChoiceDialog("选择节点",group.choices,clash.selected[group.name],
+                { chooseNode = false }) { PicoClash.select(host,group.name,it); chooseNode = false }
+            if (forget) AlertDialog(onDismissRequest = { forget = false }, title = { Text("删除已保存的订阅？") },
+                text = { Text("将删除本地订阅链接、节点配置与选择记录，不影响其他 VPN 应用。") },
+                confirmButton = { TextButton(onClick = { PicoClash.clear(host); forget = false }) { Text("删除") } },
+                dismissButton = { TextButton(onClick = { forget = false }) { Text("取消") } })
+            Note("订阅及节点信息仅保存在本应用私有目录。导入、更新不会自动连接。")
+        }
+    })
+}
+
+@Composable
+private fun GameCompatibilityButton(host: PicoHubActivity, allowed: Boolean) {
+    val scope = rememberCoroutineScope()
+    var catalog by remember { mutableStateOf<PicoGameCompatibility.Catalog?>(null) }
+    var game by remember { mutableStateOf<PicoGameCompatibility.Game?>(null) }
+    var selected by remember { mutableStateOf<PicoGameCompatibility.Option?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun dismiss() {
+        catalog = null
+        game = null
+        selected = null
+    }
+    Launch(if (busy) "正在处理…" else "按游戏选择 Proton", Icons.Rounded.Tune,
+        enabled = allowed && !busy, modifier = Modifier.fillMaxWidth()) {
+        busy = true
+        scope.launch {
+            val data = withContext(Dispatchers.IO) { runCatching { PicoGameCompatibility.catalog(host) }.getOrNull() }
+            busy = false
+            when {
+                data == null -> host.notifyUser("游戏设置暂时无法读取，已保留原配置")
+                data.games.isEmpty() -> host.notifyUser("尚未找到已安装的 Steam 游戏")
+                else -> catalog = data
+            }
+        }
+    }
+    val data = catalog ?: return
+    val current = game
+    val choice = selected
+    when {
+        current == null -> SearchChoiceDialog("选择已安装的游戏", data.games.map { it.label }, null, ::dismiss) { label ->
+            game = data.games.singleOrNull { it.label == label }
+        }
+        choice == null -> SearchChoiceDialog(current.title, data.options.map { it.label }, data.selected(current),
+            { game = null }) { label -> selected = data.options.singleOrNull { it.label == label } }
+        else -> AlertDialog(onDismissRequest = { if (!busy) selected = null }, title = { Text(current.title) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("DD 当前设置　${data.selected(current) ?: "未指定"}")
+                    Text("下次启动　${choice.label}", color = Sea, fontWeight = FontWeight.Bold)
+                    Text(PicoGameCompatibility.hint(current.id))
+                    Text("仅修改这款游戏的兼容工具。切换可能更新其 Wine 环境，请先确认存档已同步。")
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = allowed && !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) {
+                            runCatching { PicoGameCompatibility.apply(host, current, choice, data) }.isSuccess
+                        }
+                        busy = false
+                        dismiss()
+                        host.notifyUser(if (saved) "已保存，仅对 ${current.title} 生效" else "无法保存，请结束会话并重新检查已安装组件")
+                        host.refreshFacts()
+                    }
+                }) { Text("仅应用于这个游戏") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { selected = null }) { Text("返回") } })
+    }
+}
+
+@Composable
+private fun SearchChoiceDialog(title: String, choices: List<String>, selected: String?,
+                              onDismiss: () -> Unit, onSelect: (String) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val matches = remember(choices,query) { choices.distinct().filter { it.contains(query,true) } }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = query,onValueChange = { query = it },
+                    label = { Text("搜索") },singleLine = true,modifier = Modifier.fillMaxWidth())
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+                    items(matches) { name ->
+                        Row(Modifier.fillMaxWidth().clickable { onSelect(name) }.padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = name == selected,onClick = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(name)
+                        }
+                    }
+                }
+                if (matches.isEmpty()) Text("没有匹配结果")
+            }
+        }, confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } })
+}

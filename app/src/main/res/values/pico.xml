@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pico_app_name" translatable="false">DroidDeck 空间版</string>
+    <string name="pico_share_name" translatable="false">导入到 DroidDeck 空间版</string>
+</resources>

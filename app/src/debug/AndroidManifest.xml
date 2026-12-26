@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <activity android:name=".pico.PicoSensorCheckActivity" android:exported="true"
+            android:permission="android.permission.DUMP" tools:replace="android:exported" />
+        <activity android:name=".pico.PicoPackageCheckActivity" android:exported="true"
+            android:permission="android.permission.DUMP" android:theme="@style/AppTheme">
+            <meta-data android:name="pvr.app.type" android:value="2d" />
+        </activity>
+        <activity android:name=".AndroidXrActivity" android:exported="true"
+            android:permission="android.permission.DUMP" tools:replace="android:exported" />
+    </application>
+</manifest>
