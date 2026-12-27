@@ -2,6 +2,8 @@ package com.droiddeck.launcher.gpu
 
 import android.content.Context
 import com.droiddeck.launcher.agent.AgentGuest
+import com.droiddeck.launcher.pico.PicoFeatures
+import com.droiddeck.launcher.pico.PicoSteamVrLiveness
 import org.json.JSONObject
 
 object SteamVr {
@@ -30,6 +32,12 @@ object SteamVr {
             Status.NOT_INSTALLED -> if (installTried) null else "install"
             else -> null
         }
+    }
+
+    internal fun poll(context: Context, previous: Status?): Status {
+        if (previous == Status.RUNNING && PicoFeatures.spacePro() &&
+            PicoSteamVrLiveness.confirmed(context.filesDir, android.os.Process.myUid())) return Status.RUNNING
+        return status(context)
     }
 
     fun status(context: Context): Status = runCatching {

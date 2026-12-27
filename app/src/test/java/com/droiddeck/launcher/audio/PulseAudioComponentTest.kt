@@ -2,6 +2,7 @@ package com.droiddeck.launcher.audio
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -24,6 +25,51 @@ class PulseAudioComponentTest {
             PulseAudioComponent.aaudioFallbacks(modules.root))
         assertTrue(PulseAudioComponent.aaudioLoadArgs("module-aaudio-sink", "0", "/control")
             .contains("control_dir=/control"))
+    }
+
+    @Test fun spaceProSteamClassicRequests48kOnceAndKeepsTheHardwareBufferDefault() {
+        val calls = mutableListOf<List<String>>()
+        val loaded = PulseAudioComponent.tryAAudioSink("module-aaudio-classic-sink", "/unused", true) {
+            calls.add(it.toList())
+            true
+        }
+        assertEquals(listOf("load-module", "module-aaudio-classic-sink", "sink_name=AAudioSink",
+            "performance_mode=0", "adaptive=1", "volume=1.0", "rate=48000"), calls.single())
+        assertTrue(loaded.contains("48000 Hz, automatic buffer"))
+    }
+
+    @Test fun classicRetriesExactlyTheOriginalSettingsAfterRejecting48k() {
+        val calls = mutableListOf<List<String>>()
+        val loaded = PulseAudioComponent.tryAAudioSink("module-aaudio-classic-sink", "/unused", true) {
+            calls.add(it.toList())
+            calls.size == 2
+        }
+        assertEquals(2, calls.size)
+        assertEquals(calls[1] + "rate=48000", calls[0])
+        assertEquals(listOf("load-module", "module-aaudio-classic-sink", "sink_name=AAudioSink",
+            "performance_mode=0", "adaptive=1", "volume=1.0"), calls[1])
+        assertTrue(loaded.contains("default settings after retry"))
+    }
+
+    @Test fun classicFailureLeavesTheOuterRecoveryLoopInControl() {
+        var calls = 0
+        assertNull(PulseAudioComponent.tryAAudioSink("module-aaudio-classic-sink", "/unused", true) {
+            calls++
+            false
+        })
+        assertEquals(2, calls)
+    }
+
+    @Test fun otherSessionsAndPlainAAudioPreserveOriginalArgumentsAndAttemptCount() {
+        for ((module, preferClassic48k) in listOf("module-aaudio-classic-sink" to false,
+                "module-aaudio-sink" to false, "module-aaudio-sink" to true)) {
+            val calls = mutableListOf<List<String>>()
+            assertNull(PulseAudioComponent.tryAAudioSink(module, "/control", preferClassic48k) {
+                calls.add(it.toList())
+                false
+            })
+            assertEquals(PulseAudioComponent.aaudioLoadArgs(module, "0", "/control").toList(), calls.single())
+        }
     }
 
     @Test fun nullIsCompatibleFallbackButNotAPhysicalSinkAndNamesAreExact() {

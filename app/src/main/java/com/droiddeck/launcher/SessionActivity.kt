@@ -1710,8 +1710,9 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
                     while (pollSteamVr) {
                         val request = steamVrRequestGeneration
                         val session = SessionState.sessionId
+                        val previous = steamVrStatus
                         val now = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            SteamVr.status(this@SessionActivity)
+                            SteamVr.poll(this@SessionActivity, previous)
                         }
                         if (request == steamVrRequestGeneration && session == SessionState.sessionId) onSteamVrStatus(now)
                         kotlinx.coroutines.delay(3000)

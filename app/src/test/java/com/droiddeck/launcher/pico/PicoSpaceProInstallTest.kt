@@ -35,28 +35,77 @@ class PicoSpaceProInstallTest {
         val target = PicoSteamVrRenderTarget.requested(app)
         assertEquals(PicoSteamVrRenderTarget.LIGHT, target)
         assertTrue(PicoSteamVrRenderTarget.publish(app, target))
-        PicoVrChatPerformance.publish(app)
+        assertFalse(PicoVrChatPerformance.publish(app))
         val rt = File(app.filesDir, ".wayland-rt")
         assertEquals("light-1280x1200\n", File(rt, "droiddeck-pico-render-target").readText())
         assertEquals("45\n", File(rt, "droiddeck-vrc-scale").readText())
-        assertEquals("1\n", File(rt, "droiddeck-vrc-perf").readText())
-        assertEquals(PicoVrChatVrs.FIXED_FLAG, PicoVrChatVrs.options(app))
+        assertFalse(File(rt, "droiddeck-vrc-perf").exists())
+        assertFalse(File(rt, "droiddeck-vrc-vrs").exists())
         assertEquals(0, PicoFeatures.options(app, false))
         assertFalse(PicoFeatures.automaticUpdates(app))
         assertTrue(prefs.all.isEmpty())
     }
 
+    @Test fun leanStartIsLocalToSpaceProVrSessions() {
+        fun launch(steamVr: Boolean, game: String? = null, steam: Boolean = true) =
+            PicoLinuxSlim.environment(app, steam, steamVr, game)
+        val normal = listOf("DD_PICO_MANAGED_BUS=1")
+        val lean = normal + listOf("DD_XWAYLAND_COUNT=1", "DD_PICO_NO_STEAM_VIDEO_CAPTURE=1",
+            "DD_PICO_NO_STEAM_PINYIN=1", "DD_LAUNCHER_CORES=0")
+        assertEquals(lean, launch(true))
+        assertEquals(lean, launch(false, "250820"))
+        assertEquals(lean, launch(false, "438100"))
+        assertEquals(normal, launch(false))
+        assertEquals(normal, launch(false, "250900"))
+        assertEquals(emptyList<String>(), launch(true, "438100", steam = false))
+        assertTrue(prefs.all.isEmpty())
+        prefs.edit().putBoolean(PicoLinuxSlim.ONE_XWAYLAND, true)
+            .putBoolean(PicoLinuxSlim.DISABLE_CAPTURE, true).apply()
+        assertEquals(lean, launch(true))
+        prefs.edit().putBoolean(PicoLinuxSlim.LEAN_VR, false).apply()
+        assertEquals(launch(false), launch(true))
+        assertEquals(lean.take(3), launch(false, "438100"))
+        prefs.edit().putBoolean(PicoLinuxSlim.HIDE_VR_DASHBOARD, true).apply()
+        assertEquals(lean.take(3) + listOf("DD_PICO_SLIM_VR=1", "DD_PICO_KEEP_VR_MONITOR=1"), launch(true))
+        prefs.edit().clear().apply()
+        ShadowBuild.setManufacturer("PICO")
+        ShadowBuild.setModel("Other PICO")
+        assertEquals(normal, launch(true))
+        prefs.edit().putBoolean(PicoLinuxSlim.LEAN_VR, true).apply()
+        assertEquals(normal, launch(false, "438100"))
+    }
+
     @Test fun explicitZeroOffAndAutoSurviveReread() {
         prefs.edit().putBoolean("align.enabled", false)
             .putInt(PicoSteamVrRenderTarget.KEY, 0).putInt(PicoVrChatPerformance.KEY, 0)
-            .putBoolean(PicoVrChatVrs.ENABLED, false).apply()
+            .putBoolean(PicoVrChatPerformance.MONITOR, true).apply()
         assertArrayEquals(IntArray(12), PicoControllerAlignment.nativeValues(app))
         assertEquals(PicoSteamVrRenderTarget.REDUCED, PicoSteamVrRenderTarget.requested(app))
         assertEquals(PicoVrChatPerformance.AUTO, PicoVrChatPerformance.requested(app))
         shadowOf(app).grantPermissions(PicoFeatures.EYES)
-        assertEquals(0, PicoVrChatVrs.options(app))
-        PicoVrChatPerformance.publish(app)
+        assertTrue(PicoVrChatPerformance.publish(app))
+        assertEquals("1\n", File(app.filesDir, ".wayland-rt/droiddeck-vrc-perf").readText())
         assertFalse(File(app.filesDir, ".wayland-rt/droiddeck-vrc-scale").exists())
+    }
+
+    @Test fun upgradeClearsStaleObserverRequestsWithoutLosingExplicitScaleOrTracking() {
+        val rt = File(app.filesDir, ".wayland-rt").apply { mkdirs() }
+        val legacy = File(rt, "droiddeck-vrc-vrs").apply { writeText("1\n") }
+        val monitor = File(rt, "droiddeck-vrc-perf").apply { writeText("1\n") }
+        prefs.edit().putInt(PicoVrChatPerformance.KEY, 60)
+            .putBoolean("vrChatCompositeVrs", true).putBoolean("vrChatCompositeVrsGaze", true)
+            .putBoolean("localVrsEye", true).putBoolean("steamVrEye", true).apply()
+        shadowOf(app).grantPermissions(PicoFeatures.EYES)
+        assertFalse(PicoVrChatPerformance.publish(app))
+        assertFalse(legacy.exists())
+        assertFalse(monitor.exists())
+        assertEquals("60\n", File(rt, "droiddeck-vrc-scale").readText())
+        assertEquals(PicoFeatures.STEAMVR_EYE, PicoFeatures.options(app, false))
+        assertTrue(PicoVrChatPerformance.publish(app, comparing = true))
+        assertEquals("trial\n", monitor.readText())
+        assertFalse(PicoVrChatPerformance.publish(app))
+        assertFalse(monitor.exists())
+        assertFalse(prefs.contains(PicoVrChatPerformance.MONITOR))
     }
 
     @Test fun partialCalibrationCannotAcquireValuesFromPreset() {

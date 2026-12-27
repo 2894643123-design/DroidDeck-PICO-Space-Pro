@@ -4,7 +4,7 @@ The optional reporter shares the background helper's scene verification and fram
 
 ## Enabling and reading
 
-The launcher writes `1\n` to the regular file `/run/droiddeck/droiddeck-vrc-perf` for the local frame monitor, which is enabled by default. With no marker the helper skips the additional timing queries and publishes no performance file. Removing, replacing or modifying the marker resets the run. The exact six bytes `trial\n` also enable the separate comparison summary below.
+The launcher writes `1\n` to the regular file `/run/droiddeck/droiddeck-vrc-perf` for the local frame monitor, which is off by default. With no marker the launcher skips starting the scene observer. An observer already running stops publishing timing data when the marker goes away. Removing, replacing or modifying the marker resets the run. The exact six bytes `trial\n` also enable the separate comparison summary below. A dedicated debug session can request this with `DD_PICO_VRC_TIMING=1`. That diagnostic isolates rendering and does not enable normal tracking outputs. Keep the monitor off when measuring the normal process budget.
 
 The output file is `/run/droiddeck/droiddeck-steamvr/vrc-perf.json` or `.wayland-rt/droiddeck-steamvr/vrc-perf.json` beneath the Android application's files directory. It is atomically replaced and private to the local app. An unavailable or invalid window removes the report. An abnormal process exit can leave an old file. A reader must require the active session, a currently valid scene signal, the marker, a complete record and an age in `[0, 2000000000)` ns against CLOCK_MONOTONIC. Avoid counting the same monotonic timestamp twice. Do not carry data across a gap or concatenate cumulative run counters.
 
@@ -47,7 +47,7 @@ A new period is published on the first identity-checked advance at least one sec
 
 Compute new submissions per second as `submits * 1e9 / elapsedNs`. For a reader that polls infrequently use `runSubmits * 1e9 / runElapsedNs` from the latest uninterrupted run. If submissions are null, report the submission rate as unavailable. A distinct estimate of newly shown scene frames is `shown * 1e9 / elapsedNs`. Neither value measures a headset's panel refresh rate. If the timing mean is null, its count is zero. Counts for repeats, smoothing and reprojection overlap. They must not be added together. Cumulative counters and completed timing history can have slightly different boundaries, so small differences are expected. Application identifiers cannot be checked separately for each historical frame. Brief switches entirely between polls and absent from the event stream cannot be excluded.
 
-These observations can compare similar runs with an unchanged scene and settings. A single startup interval alone cannot establish the effect of VRS on game rendering.
+These observations can compare similar runs with an unchanged scene and settings. A single startup interval cannot establish a frame rate improvement in a live world.
 
 ## Comparing runs
 
@@ -58,7 +58,7 @@ During an explicit comparison, `vrc-trial.json` sits beside the live report. It 
 * Use `normal.submits * 1e9 / normal.elapsedNs` for the submission rate when duration is positive. The estimate `(presents - reprojected) * 1e9 / elapsedNs` counts presents without reprojection. It cannot establish how many different images reached the headset.
 * The application GPU, application CPU and compositor GPU means in the trial are null when their sample counts do not cover all submissions. Compare counts, elapsed time, drops and timeouts alongside rates. A lower compositor cost alone cannot demonstrate reduced rendering work inside VRChat.
 
-Hold the headset, game build, scene, per-eye texture size, output resolution and transfer method constant when isolating VRS. Compare resolution changes in separate runs and verify the actual submitted texture size each time.
+For a paired comparison, keep the headset, game build, scene and all settings except the variable being measured fixed. Record the actual submitted texture size, output resolution and transfer method each time.
 
 ## Offline verification
 

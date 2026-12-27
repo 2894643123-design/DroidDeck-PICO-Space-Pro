@@ -8,6 +8,9 @@ import com.droiddeck.launcher.core.SessionPart;
 import com.droiddeck.launcher.core.HostProcess;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 
 public class DirectAudioRelayComponent extends SessionPart {
@@ -132,7 +135,15 @@ public class DirectAudioRelayComponent extends SessionPart {
     public synchronized boolean setMicEnabled(boolean enabled) {
         if (micControl == null) return false;
         File next = new File(micControl.getPath() + ".new");
-        return FileUtils.writeString(next, enabled ? "1" : "0") && next.renameTo(micControl);
+        try {
+            if (!FileUtils.writeString(next, enabled ? "1" : "0")) return false;
+            Files.move(next.toPath(), micControl.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            Log.w(TAG, "could not atomically publish microphone control", e);
+            return false;
+        }
     }
 
     private void trackMic(String line) {

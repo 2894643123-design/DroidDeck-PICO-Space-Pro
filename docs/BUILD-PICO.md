@@ -114,11 +114,12 @@ export DROIDDECK_PACKAGE=io.github.droiddeckspace.pico
 4. 选择联网安装或导入自己的客户端 ZIP。联网时确认已下载的 MB 数随数据增长，网络失败后能继续。离线时检查 34 个分包的解压进度。不要将源码仓库或应用商店用作 Steam 客户端分发渠道。
 5. 应用重开后，选择「普通窗口」。检查 Steam 登录界面和首帧，再结束会话。未获许可时勿登录，也不要上传登录画面、二维码或诊断日志。
 
-### VRChat 合成 VRS 的验收
+### Space Pro 精简启动、VRChat 和音频的验收
 
-1. [场景观察程序](../tools/vr/src/vrc_scene.cpp)使用 [OpenVR SDK 2.15.6](https://github.com/ValveSoftware/openvr/tree/v2.15.6/headers) 的后台应用接口，使用已安装 SteamVR 的 `libopenvr_api.so`。头文件许可见 [OPENVR_LICENSE](../tools/vr/src/OPENVR_LICENSE)。它检查当前场景、焦点、最近渲染者和新呈现帧。只有 VRChat 的 `steam.app.438100` 获得确认，合成端才能使用此选项。
-2. 观察「上次合成检测」，区分硬件校验、识别 VRChat 提交的双眼帧、实际应用 VRS 三步。检查仪表板、其他游戏、关闭开关和失去追踪时的回退。单独观察驱动扩展或视线有效标记无法证明 VRS 已用于画面。
-3. 若有眼动授权，可分别检查固定中心与眼动跟随模式。只采集必要的状态和计数。头显合成阶段的结果无法证明 VRChat 游戏内部减少了着色工作量，也无法代表游戏帧率。
+1. 在 B3110 上确认系统原值和实际子进程上限，保留监控。直接从 DD 冷启动 SteamVR，核对单个 Xwayland、默认菜单、监视器、语音设备和声音输出。确认未启动视频采集、Steam 内置拼音、额外的启动器调度程序及默认关闭的帧率观察程序。
+2. 在同一会话从 Steam 启动 VRChat 的 VR 模式，核对当前进程与新生成的场景和纹理记录。区分系统活跃应用子进程、属于 DD 的记录和退出后的僵尸记录。检查系统清理事件与日志时段。验证游戏退出后菜单、手柄和退出功能仍可用。首屏验证不涵盖多人房间和长时间使用。
+3. 关闭精简开关，结束会话并用普通窗口和双手柄大屏分别启动。确认手动单项设置没有被覆盖。在经典音频路径核对实际创建的输出与游戏输入采样率、缓冲和重采样状态。采样率相同无法单独证明听感改善。
+4. 需要额外计时时，按[测量说明](PICO-VRChat-timing.md)独立开启。[观察程序](../tools/vr/src/vrc_scene.cpp)使用 [OpenVR SDK 2.15.6](https://github.com/ValveSoftware/openvr/tree/v2.15.6/headers) 的后台接口和已安装 SteamVR 的 `libopenvr_api.so`。头文件许可见 [OPENVR_LICENSE](../tools/vr/src/OPENVR_LICENSE)。默认运行不依赖该程序。旧的合成 VRS 实验和额外眼动通道已移除。
 
 ## 离线包
 
@@ -137,12 +138,21 @@ export DROIDDECK_PACKAGE=io.github.droiddeckspace.pico
 
 第一条使用表格前两项，第二条使用全部三项。[合包脚本](../tools/pico/offline_bundle.py)会核对大小和哈希，按原样写入 ZIP，读回验证，并输出 `.sha256`。无需预先解压。应用只接受指定原包和配套布局，任意目录备份、改过文件的压缩包或额外嵌套的压缩包会被拒绝。全新安装时将指定的 x86_64 版本用于 VRChat，可使用「恢复 VRChat 原有设置」撤回。已有 Steam 环境或个人配置时优先保留原选择。
 
-如需为本人准备 Steam 客户端缓存，确认有权使用后，可在安装了 curl 的主机上执行下面的命令。
+头显可自行联网安装。仅在需要自己制作离线包时才需要下列主机工具。Windows 可使用[个人导入包助手](../tools/pico/README-import.md)。如需为本人准备 Steam 客户端缓存，确认有权使用后，可在安装了 curl 的主机上执行下面的命令。
 
 ```bash
 "$PYTHON" tools/pico/private_steam.py --personal
 ```
 
-[个人缓存脚本](../tools/pico/private_steam.py)从 Valve 获取锁定的 Linux ARM64 客户端清单及分片，默认使用 `.work/valve-private/` 作缓存，在 `dist/PRIVATE/` 生成个人 Steam ZIP 和四合一 ZIP。加 `--client-only` 可只生成客户端 ZIP，无需前三个原包。清单版本变化或校验失败时脚本会停止。登录、游戏授权和必要更新仍依赖相应在线服务。
+[个人缓存脚本](../tools/pico/private_steam.py)从 Valve 获取锁定的 Linux ARM64 客户端清单及分片，默认使用 `.work/valve-private/` 作缓存，在 `dist/PRIVATE/` 生成个人 Steam ZIP 和四合一 ZIP。可在 `--personal` 后按需添加一个模式参数。下表前 3 项均可另加 `--offline`，仅使用已核验的本地文件，缺少输入会停止。
+
+| 参数 | 作用 |
+| --- | --- |
+| `--fetch-runtime` | 从 GitHub 获取缺少的指定原包，生成个人四合一 |
+| `--client-only` | 只生成个人客户端 ZIP，无需 Linux 和 Proton 原包 |
+| `--runtime-only` | 只生成 Linux 与双 Proton 三合一，不获取 Steam |
+| `--probe` | 自动线路下比较三个 256 KiB 样本，不生成安装包 |
+
+清单版本变化或校验失败时脚本会停止。登录、游戏授权和必要更新仍依赖相应在线服务。
 
 **个人 Steam 包、通用构建产物及运行缓存均留在本地。** 公开源代码时请排除 `.work/`、`dist/`、签名密钥、网络订阅、应用数据、调试日志和未经授权的实机素材。二进制分发需另行核对各组件的许可、对应源码和构建材料。

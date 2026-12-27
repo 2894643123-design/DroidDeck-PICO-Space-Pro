@@ -9,11 +9,9 @@
 
 namespace ddp {
 class Tracking {
-    static constexpr int Focus = 1, Eyes = 2, Face = 4, Body = 8, Extra = 16, Probe = 32, SteamVrEye = 256, LocalVrsEye = 2048;
+    static constexpr int Focus = 1, Eyes = 2, Face = 4, Body = 8, Extra = 16, Probe = 32, SteamVrEye = 256;
     static constexpr int Legacy = 1024;
-    static constexpr int VrChatVrs = 4096, VrChatGaze = 8192;
-    static constexpr int EyeOutputs = Eyes | Focus | SteamVrEye | LocalVrsEye;
-    bool vrChatScene_ = false;
+    static constexpr int EyeOutputs = Eyes | Focus | SteamVrEye;
     LegacyVrcft legacy_;
     int requested_ = 0, ready_ = 0, observed_ = 0, reported_ = -1;
     bool eyeExt_ = false, faceExt_ = false, bodyExt_ = false;
@@ -70,7 +68,7 @@ class Tracking {
         XrActionSpaceCreateInfo info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
         info.action = eyes_;
         info.poseInActionSpace.orientation.w = 1;
-        if (XR_SUCCEEDED(xrCreateActionSpace(session_, &info, &eyeSpace_))) ready_ |= requested_ & (EyeOutputs | VrChatGaze);
+        if (XR_SUCCEEDED(xrCreateActionSpace(session_, &info, &eyeSpace_))) ready_ |= requested_ & EyeOutputs;
     }
 
     void openTrackers() {
@@ -158,20 +156,13 @@ public:
     bool focusRequested() const { return (requested_ & Focus) != 0; }
     bool gazeValid() const { return validGaze_; }
     bool steamVrEyeReady() const { return (ready_ & SteamVrEye) && !localTest(); }
-    bool localVrsEyeReady() const { return (ready_ & LocalVrsEye) && !localTest(); }
     bool steamVrEyeDirection(const XrSpaceLocation &head, XrVector3f &direction, bool &tracked) const {
-        if ((!steamVrEyeReady() && !localVrsEyeReady()) || !validGaze_ || !unitQuaternion(head.pose.orientation)) return false;
+        if (!steamVrEyeReady() || !validGaze_ || !unitQuaternion(head.pose.orientation)) return false;
         direction = rotate(inverse(head.pose.orientation), forward(gaze_.orientation));
         tracked = trackedGaze_ && (head.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT);
         return finite(direction);
     }
     bool wantFocus() const { return (ready_ & Focus) != 0; }
-    bool vrChatVrs() const { return (requested_ & VrChatVrs) != 0; }
-    bool vrChatGaze() const { return (requested_ & VrChatGaze) != 0; }
-    void setVrChatScene(bool active) { vrChatScene_ = active; }
-    const XrPosef *vrChatPoint() const {
-        return vrChatScene_ && (ready_ & VrChatGaze) && validGaze_ && trackedGaze_ ? &gaze_ : nullptr;
-    }
     const XrPosef *point() const { return validGaze_ && wantFocus() ? &gaze_ : nullptr; }
 
     void preferences(JNIEnv *env, jclass cls, jobject activity) {
@@ -206,7 +197,7 @@ public:
         };
         controllers = enable(XR_BD_CONTROLLER_INTERACTION_EXTENSION_NAME, true);
         ultra = enable(XR_BD_ULTRA_CONTROLLER_INTERACTION_EXTENSION_NAME, true);
-        eyeExt_ = enable(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME, requested_ & (EyeOutputs | VrChatGaze));
+        eyeExt_ = enable(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME, requested_ & EyeOutputs);
         faceExt_ = enable(XR_BD_FACIAL_SIMULATION_EXTENSION_NAME, requested_ & Face);
         bodyExt_ = enable(XR_BD_BODY_TRACKING_EXTENSION_NAME, requested_ & Body);
         hands.extensions(requested_ & (LeftJoint | RightJoint),enable);
@@ -244,7 +235,7 @@ public:
         validGaze_ = trackedGaze_ = false;
         hands.update(world,time,focused,ready_,observed_,localTest());
         if (!focused || !requested_) return;
-        if (eyeSpace_ && ((requested_ & EyeOutputs) || vrChatScene_)) {
+        if (eyeSpace_ && (requested_ & EyeOutputs)) {
             XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
             info.action = eyes_;
             XrActionStatePose active{XR_TYPE_ACTION_STATE_POSE};

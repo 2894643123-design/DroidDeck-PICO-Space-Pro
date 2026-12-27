@@ -1493,9 +1493,18 @@ case $mode in
           if [ "${DD_DESKTOP:-}" = 1 ] || [ -z "${DD_LAUNCH_DIR:-}" ]; then
             return 0
           fi
-          local id
-          id=$(sed -n 's/.*"focusedApp"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
-            "$DD_LAUNCH_DIR/agent/focus.json" 2>/dev/null | head -1)
+          local id=
+          if [ "${DD_PICO_MANAGED_BUS:-0}" = 1 ]; then
+            local text= pattern=$'[^\n]*"focusedApp"[ \t\r\v\f]*:[ \t\r\v\f]*([0-9]+)'
+            { text=$(< "$DD_LAUNCH_DIR/agent/focus.json"); } 2>/dev/null || return "${1:-2}"
+            if [[ $text =~ $pattern ]]; then
+              id=${BASH_REMATCH[1]}
+              BASH_REMATCH=()
+            fi
+          else
+            id=$(sed -n 's/.*"focusedApp"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
+              "$DD_LAUNCH_DIR/agent/focus.json" 2>/dev/null | head -1)
+          fi
           [ -n "$id" ] || return "${1:-2}"
           case " ${_dd_apps-} " in
             *" $id "*) return 0 ;;
@@ -2075,9 +2084,31 @@ case $mode in
         return 0
       done
     }
+    steam_scan_launches() {
+      local -n ids=$2
+      local LC_ALL=C IFS=' ' p line id readable=
+      local -a args
+      [ -r "$1/self/cmdline" ] && [ -r "$1" ] && [ -x "$1" ] || return 1
+      ids=
+      for p in "$1"/[0-9]*; do
+        mapfile -d '' -t args 2>/dev/null < "$p/cmdline" || continue
+        [ "${#args[@]}" -gt 0 ] || continue
+        readable=1
+        line=" ${args[*]}"
+        [[ $line == *" SteamLaunch AppId="* ]] || continue
+        id=${line##*" SteamLaunch AppId="}
+        id=${id%%[!0-9]*}
+        [ -n "$id" ] || continue
+        if [ "${#id}" -gt 10 ] || [ "$id" -gt 4294967295 ]; then id=0; fi
+        ids+=" $((10#$id))"
+      done
+      [ -n "$readable" ]
+    }
     steam_check_exits() {
       local ran n state lost=
-      ran=$(pgrep -a -f 'SteamLaunch AppId=[0-9]' 2>/dev/null | sed -n 's/.* SteamLaunch AppId=\([0-9]*\).*/\1/p')
+      if [ "${DD_PICO_MANAGED_BUS:-0}" != 1 ] || ! steam_scan_launches /proc ran; then
+        ran=$(pgrep -a -f 'SteamLaunch AppId=[0-9]' 2>/dev/null | sed -n 's/.* SteamLaunch AppId=\([0-9]*\).*/\1/p')
+      fi
       if [ -n "$ran" ]; then
         for n in $ran; do
           [ "$n" -ge 2147483648 ] && _dd_ran[$n]=1
@@ -2096,9 +2127,13 @@ case $mode in
         /usr/local/bin/droiddeck-agent --steam-shortcut-state "$(printf '%u' $(((n << 32) | 0x02000000)))" 3 >/dev/null 2>&1 || state=$?
         [ "$state" -eq 4 ] && lost="$lost $n"
       done
+      if [ -z "$lost" ]; then _dd_ran=(); return 0; fi
+      state=0
+      pgrep -f 'SteamLaunch AppId=[0-9]' >/dev/null 2>&1 || state=$?
+      # Only pgrep's no-match status confirms it is safe to restart.
+      if [ "${DD_PICO_MANAGED_BUS:-0}" = 1 ] && [ "$state" -gt 1 ]; then return 0; fi
       _dd_ran=()
-      [ -n "$lost" ] || return 0
-      pgrep -f 'SteamLaunch AppId=[0-9]' >/dev/null 2>&1 && return 0
+      [ "$state" -ne 0 ] || return 0
       echo "== steam: the client dropped shortcut(s)$lost when they exited; restarting Steam so it lists them again"
       : > "$HOME/.dd-restart-lost"
       "${steam_client[@]:-$steam_root/steamrtarm64/steam}" -shutdown >/dev/null 2>&1
@@ -2225,7 +2260,11 @@ case $mode in
                   [ "$game_id_length" -eq 20 ] && [[ "$game_id" < "18446744073709551616" ]];
                 }; then
                   echo "== steam: launching requested game $game_id in the running client"
-                  steam_launch_game "$game_id" &
+                  if [ "${DD_PICO_MANAGED_BUS:-0}" = 1 ] && [ "$game_id_length" -le 10 ] && [ "$game_id" -le 4294967295 ]; then
+                    "${steam_client[@]:-$steam_root/steamrtarm64/steam}" "steam://rungameid/$game_id" >/dev/null 2>&1 &
+                  else
+                    steam_launch_game "$game_id" &
+                  fi
                   [ -n "${forward_pid:-}" ] && kill "$forward_pid" 2>/dev/null
                   steam_bring_forward &
                   forward_pid=$!

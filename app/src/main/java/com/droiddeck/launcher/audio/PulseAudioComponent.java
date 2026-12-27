@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 public class PulseAudioComponent extends SessionPart {
@@ -35,6 +36,7 @@ public class PulseAudioComponent extends SessionPart {
     private final File deviceControls;
     private File logFile;
     private final String micFifoPath;
+    private final boolean spaceProSteam;
     private final HostLifecycle host = new HostLifecycle(Process::killProcess);
 
     static final class HostLifecycle {
@@ -152,10 +154,15 @@ public class PulseAudioComponent extends SessionPart {
     }
 
     public PulseAudioComponent(Context context, String micFifoPath) {
+        this(context, micFifoPath, false);
+    }
+
+    public PulseAudioComponent(Context context, String micFifoPath, boolean spaceProSteam) {
         this.workingDir = new File(context.getFilesDir(), "pulseaudio");
         this.deviceControls = com.droiddeck.launcher.runtime.DeviceControlsComponent.directory(
                 com.droiddeck.launcher.runtime.LinuxRuntime.rootDir(context));
         this.micFifoPath = micFifoPath;
+        this.spaceProSteam = spaceProSteam;
     }
 
     private String bundleChecksum() {
@@ -309,6 +316,19 @@ public class PulseAudioComponent extends SessionPart {
         return args.toArray(new String[0]);
     }
 
+    static String tryAAudioSink(String module, String controls, boolean preferClassic48k, Predicate<String[]> load) {
+        String[] defaults = aaudioLoadArgs(module, "0", controls);
+        boolean try48k = preferClassic48k && CLASSIC_MODULE.equals(module);
+        if (try48k) {
+            // Classic sizes its initial buffer from the device's burst size.
+            String[] playback = java.util.Arrays.copyOf(defaults, defaults.length + 1);
+            playback[defaults.length] = "rate=48000";
+            if (load.test(playback)) return module + " (AAudioSink, standard mode, requested 48000 Hz, automatic buffer)";
+        }
+        if (!load.test(defaults)) return null;
+        return module + (try48k ? " (AAudioSink, standard mode, default settings after retry)" : " (AAudioSink, standard mode)");
+    }
+
     static boolean hasDevice(String lines, String name) {
         if (lines == null) return false;
         for (String line : lines.split("\\r?\\n")) {
@@ -385,6 +405,7 @@ public class PulseAudioComponent extends SessionPart {
                 File modules = new File(workingDir, "modules/arm64");
                 boolean direct = hasModule(modules, DIRECT_MODULE);
                 List<String> fallbacks = aaudioFallbacks(modules);
+                boolean preferClassic48k = spaceProSteam && !host.preferStandardPerformanceMode();
                 String loadedAs = null;
                 for (int attempt = 1; attempt <= 5 && loadedAs == null && host.live(token)
                         && (direct || !fallbacks.isEmpty()); attempt++) {
@@ -405,8 +426,10 @@ public class PulseAudioComponent extends SessionPart {
                     } else {
                         for (String module : fallbacks) {
                             if (!host.live(token)) break;
-                            if (loadSink(token, "AAudioSink", aaudioLoadArgs(module, "0", deviceControls.toString()))) {
-                                loadedAs = module + " (AAudioSink, standard mode) on attempt " + attempt;
+                            String loaded = tryAAudioSink(module, deviceControls.toString(), preferClassic48k && attempt == 1,
+                                    args -> host.live(token) && loadSink(token, "AAudioSink", args));
+                            if (loaded != null) {
+                                loadedAs = loaded + " on attempt " + attempt;
                                 break;
                             }
                         }

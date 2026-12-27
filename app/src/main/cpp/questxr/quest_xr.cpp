@@ -47,7 +47,6 @@ struct Eye {
 #include "pico_grip_hud.h"
 #include "pico_tracking.h"
 #include "pico_steamvr_eye.h"
-#include "pico_vrs_gl.h"
 #include "pico_output_trial.h"
 
 struct SurfaceLayer {
@@ -89,12 +88,10 @@ public:
                     env_->ExceptionClear();
                     forceSync_ = true;
                     forceFence_ = false;
-                    setVrChatScene(false);
                 } else if (flags & 1) requestExit();
                 else if (!cinema_.enabled) {
                     forceSync_ = (flags & 8) != 0;
                     forceFence_ = (flags & 16) != 0;
-                    if (sensors_.vrChatVrs()) setVrChatScene((flags & 4) && vrChatSceneActive());
                     sensors_.allowFace((flags & 2) != 0);
                     if (!(flags & 2) && sensors_.faceOpen()) sensors_.stopFace(canReleaseFace(), false);
                 }
@@ -227,7 +224,6 @@ private:
     ddp::Cinema cinema_;
     ddp::Tracking sensors_;
     ddp::SteamVrEyeSender steamVrEye_;
-    ddp::SteamVrEyeSender localVrsEye_;
     Eye peripheral_[2];
     XrSpaceLocation head_{XR_TYPE_SPACE_LOCATION};
     XrSpaceLocation handLocations_[2]{{XR_TYPE_SPACE_LOCATION}, {XR_TYPE_SPACE_LOCATION}};
@@ -247,16 +243,9 @@ private:
     ddp::FocusRange picoFocusRange_ = ddp::picoFocusRange(0);
     XrExtent2Df picoFocusDegrees_[2]{};
     unsigned picoFocusActiveFrames_ = 0, picoValidGazeFrames_ = 0;
-    ddp::vrs::ShadingRate vrs_;
-    bool vrChatScene_ = false;
-    uint64_t vrChatPresentedNs_ = 0;
     bool forceSync_ = false, forceFence_ = false;
-    bool cpuFrameTest_ = false, sawValidGaze_ = false, sawTrackedGaze_ = false;
+    bool cpuFrameTest_ = false;
     bool ahbFrames_ = false;
-    std::string scenePath_;
-    jmethodID vrsStatus_ = nullptr;
-    int vrsEligible_ = 0, vrsApplied_ = 0, vrsFresh_ = 0;
-    uint64_t vrsPrevious_ = 0;
     droiddeck::pico::ControllerAlignment picoOffsets_[2]{};
     ddp::GripHud gripHud_;
     XrFrameReceiver receiver_;
@@ -265,6 +254,7 @@ private:
     uint64_t uploadedFrames_ = 0, verifiedFrame_ = 0;
     uint32_t gpuChecksum_ = 0;
     GLuint sourceTexture_ = 0, sourceProgram_ = 0;
+    GLint eyeUniform_ = -1, cropUniform_ = -1;
     GLuint cpuTexture_ = 0;
     jmethodID frameCallback_ = nullptr;
     jmethodID activeCallback_ = nullptr;
@@ -448,10 +438,6 @@ private:
         statusCallback_ = env_->GetMethodID(activityClass, "onXrStatus", "()I");
         if (env_->ExceptionCheck()) { env_->ExceptionClear(); throw std::runtime_error("XR activity bridge methods unavailable"); }
         controlCallback_ = env_->GetMethodID(activityClass, "onPicoRuntimeFlags", "()I");
-        if (picoControllerDevice_ && !cinema_.enabled && sensors_.vrChatVrs()) {
-            scenePath_ = std::string(app_->activity->internalDataPath) + "/.wayland-rt/droiddeck-steamvr/vrc-scene.json";
-            vrsStatus_ = env_->GetMethodID(activityClass, "onPicoVrsStatus", "(ZIII)V");
-        }
         if (env_->ExceptionCheck()) { env_->ExceptionClear(); controlCallback_ = nullptr; }
         bool lowOutput = false;
         int ahbReadMode = 0;
@@ -601,7 +587,6 @@ private:
         if (picoControllerDevice_) {
             const std::string directory = std::string(app_->activity->internalDataPath) + "/.wayland-rt";
             steamVrEye_.start(directory, sensors_.steamVrEyeReady());
-            localVrsEye_.startLocalVrs(directory, sensors_.localVrsEyeReady());
         }
         {
             std::string filename = std::string(app_->activity->internalDataPath) + "/.wayland-rt/" DROIDDECK_XR_FRAME_SOCKET;
@@ -882,41 +867,6 @@ private:
         return handle;
     }
 
-    bool vrChatSceneActive() {
-        if (scenePath_.empty()) return false;
-        int fd = open(scenePath_.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-        if (fd < 0) return false;
-        char data[128];
-        const ssize_t bytes = read(fd, data, sizeof data);
-        close(fd);
-        if (bytes <= 0 || bytes == sizeof data) return false;
-        timespec now{};
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        return ddp::vrs::sceneActive({data, size_t(bytes)}, uint64_t(now.tv_sec)*1000000000ULL + now.tv_nsec,
-                                     &vrChatPresentedNs_);
-    }
-
-    void setVrChatScene(bool active) {
-        if (!active) vrChatPresentedNs_ = 0;
-        if (active == vrChatScene_) return;
-        vrChatScene_ = active;
-        sensors_.setVrChatScene(active && vrs_.verified());
-        reportVrChatVrs();
-    }
-
-    void reportVrChatVrs() {
-        if (!vrsStatus_ || app_->destroyRequested) return;
-        __android_log_print(ANDROID_LOG_INFO,"DroidDeckPico",
-            "VRS composition verified=%d gaze=%d scene=%d eligible=%d applied=%d fresh=%d validSeen=%d trackedSeen=%d",
-            vrs_.verified(),sensors_.vrChatGaze(),vrChatScene_,vrsEligible_,vrsApplied_,vrsFresh_,
-            sawValidGaze_,sawTrackedGaze_);
-        if (!sensors_.localTest()) {
-            env_->CallVoidMethod(app_->activity->clazz, vrsStatus_,
-                jboolean(vrs_.verified()), vrsEligible_, vrsApplied_, vrsFresh_);
-            if (env_->ExceptionCheck()) env_->ExceptionClear();
-        }
-    }
-
     void initializeGraphics() {
         glGenFramebuffers(1, &framebuffer_);
         if (hostFrameCallback_) {
@@ -936,10 +886,14 @@ private:
         glLinkProgram(sourceProgram_); glDeleteShader(vertex); glDeleteShader(fragment);
         GLint linked = 0; glGetProgramiv(sourceProgram_, GL_LINK_STATUS, &linked);
         if (!linked) throw std::runtime_error("Frame shader link failed");
-        if (vrsStatus_) {
-            vrs_.initialize(sourceProgram_, vertexArray_);
-            reportVrChatVrs();
-        }
+        const GLint source = glGetUniformLocation(sourceProgram_, "source");
+        eyeUniform_ = glGetUniformLocation(sourceProgram_, "eye");
+        cropUniform_ = glGetUniformLocation(sourceProgram_, "crop");
+        if (source < 0 || eyeUniform_ < 0 || cropUniform_ < 0)
+            throw std::runtime_error("Missing frame shader uniforms");
+        glUseProgram(sourceProgram_);
+        glUniform1i(source, 0);
+        glUseProgram(0);
         glGenTextures(1, &sourceTexture_); glBindTexture(GL_TEXTURE_2D, sourceTexture_);
         cpuTexture_ = sourceTexture_;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -949,7 +903,7 @@ private:
     }
 
     void receiveFrame() {
-        const bool async = picoControllerDevice_ && !forceSync_ && (forceFence_ || vrChatScene_);
+        const bool async = picoControllerDevice_ && !forceSync_ && forceFence_;
         if (gpuFrames_.Take(sourceHeader_, sourceTexture_, async)) {
             uploadedFrames_++;
             if (uploadedFrames_ % 72 == 1) health();
@@ -986,8 +940,7 @@ private:
         if (verifyPixels_ || uploadedFrames_ % 72 == 1) health();
     }
 
-    bool render(Eye &eye, uint32_t image, bool source, int index, ddp::Crop crop, ddp::vrs::Region center = {}) {
-        bool applied = false;
+    void render(Eye &eye, uint32_t image, bool source, int index, ddp::Crop crop) {
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, eye.images[image].image, 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
@@ -997,11 +950,9 @@ private:
         if (source) {
             glUseProgram(sourceProgram_); glBindVertexArray(vertexArray_);
             glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, sourceTexture_);
-            glUniform1i(glGetUniformLocation(sourceProgram_, "source"), 0);
-            glUniform1f(glGetUniformLocation(sourceProgram_, "eye"), float(index));
-            glUniform4f(glGetUniformLocation(sourceProgram_, "crop"), crop.x, crop.y, crop.w, crop.h);
-            applied = vrs_.draw(center);
-            if (!applied) glDrawArrays(GL_TRIANGLES, 0, 3);
+            glUniform1f(eyeUniform_, float(index));
+            glUniform4f(cropUniform_, crop.x, crop.y, crop.w, crop.h);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
         } else {
             glClearColor(0.f, 0.f, 0.f, 1.f);
             glClear(GL_COLOR_BUFFER_BIT);
@@ -1009,7 +960,6 @@ private:
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         if (glGetError() != GL_NO_ERROR) throw std::runtime_error("OpenGL render error");
         glFlush();
-        return applied;
     }
 
     // Lasers and the orb go in their own layer above the panels, which only the panels' depth hides.
@@ -1208,14 +1158,12 @@ private:
                 }
             }
         } else handActive_[0] = handActive_[1] = false;
-        if (vrChatScene_ && !ddp::vrs::sceneFresh(vrChatPresentedNs_, xr_frame_now())) setVrChatScene(false);
         sensors_.update(world_, head_, frameState.predictedDisplayTime, state_ == XR_SESSION_STATE_FOCUSED);
-        if (picoControllerDevice_ && !cinema_.enabled && (sensors_.steamVrEyeReady() || sensors_.localVrsEyeReady())) {
+        if (picoControllerDevice_ && !cinema_.enabled && sensors_.steamVrEyeReady()) {
             XrVector3f direction{};
             bool tracked = false;
             const bool valid = sensors_.steamVrEyeDirection(head_, direction, tracked);
             steamVrEye_.send(valid ? &direction : nullptr, tracked);
-            localVrsEye_.send(valid ? &direction : nullptr, tracked);
         }
         if (cinema_.enabled) {
             const bool leave = cinema_.frame(frameState, state_ == XR_SESSION_STATE_FOCUSED, head_,
@@ -1275,21 +1223,7 @@ private:
         const std::string capture = captureRequest();
         XrCompositionLayerProjectionView outer[2]{{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
         ddp::Crop crops[2];
-        const bool scene = vrChatScene_ && valid && capture.empty() && state_ == XR_SESSION_STATE_FOCUSED &&
-            ddp::vrs::sceneFresh(vrChatPresentedNs_, xr_frame_now());
-        bool vrs = scene && vrs_.verified() && (!sensors_.vrChatGaze() || sensors_.vrChatPoint());
-        ddp::vrs::Region centers[2]{};
-        if (vrs) {
-            for (int eye = 0; eye < 2; ++eye) {
-                auto roi = sensors_.vrChatGaze()
-                    ? ddp::Crop::forEye(views[eye], *sensors_.vrChatPoint(), picoFocusRange_)
-                    : ddp::Crop::at(.5f, .5f, picoFocusRange_.width, picoFocusRange_.height);
-                centers[eye] = ddp::vrs::Region::fromUv(eyes_[eye].width, eyes_[eye].height,roi.x,roi.y,roi.w,roi.h);
-                if (!centers[eye].usable()) vrs = false;
-            }
-            if (!vrs) centers[0] = centers[1] = {};
-        }
-        bool focus = !vrChatScene_ && valid && capture.empty() && sensors_.point() && peripheral_[0].swapchain &&
+        bool focus = valid && capture.empty() && sensors_.point() && peripheral_[0].swapchain &&
             peripheral_[1].swapchain && sensors_.maxLayers >= quads.size()+3;
         if (focus) {
             for (int eye=0; eye<2; ++eye) {
@@ -1329,7 +1263,7 @@ private:
             check(xrAcquireSwapchainImage(eyes_[eye].swapchain, &acquire, &image), "acquire image");
             XrSwapchainImageWaitInfo imageWait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; imageWait.timeout = XR_INFINITE_DURATION;
             check(xrWaitSwapchainImage(eyes_[eye].swapchain, &imageWait), "wait image");
-            if (!render(eyes_[eye], image, valid, eye, crops[eye], centers[eye])) vrs = false;
+            render(eyes_[eye], image, valid, eye, crops[eye]);
             if (!capture.empty()) captured = captureTexture(eyes_[eye].images[image].image, eyes_[eye].width, eyes_[eye].height, eye ? "right" : "left") && captured;
             XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
             check(xrReleaseSwapchainImage(eyes_[eye].swapchain, &release), "release image");
@@ -1374,21 +1308,6 @@ private:
         gpuFrames_.Reap();
         if (!capture.empty()) captureResult(capture, captured, valid, projection, frameState.predictedDisplayTime);
         frames_++; if (valid) rendered_++;
-        if (scene) {
-            ++vrsEligible_;
-            if (sensors_.vrChatGaze()) {
-                sawValidGaze_ |= sensors_.gazeValid();
-                sawTrackedGaze_ |= sensors_.vrChatPoint() != nullptr;
-            }
-            const bool fresh = vrsPrevious_ != sourceHeader_.frame_id;
-            vrsPrevious_ = sourceHeader_.frame_id;
-            if (vrs) {
-                ++vrsApplied_;
-                if (fresh) ++vrsFresh_;
-            }
-            if (vrsEligible_ == 1 || (vrs && vrsApplied_ == 1) || vrsEligible_ % 144 == 0)
-                reportVrChatVrs();
-        }
         if (picoControllerDevice_ && !cinema_.enabled && valid && sourceHeader_.frame_id != picoLastSourceId_) {
             picoLastSourceId_ = sourceHeader_.frame_id;
             ++picoFreshSourceFrames_;
@@ -1548,7 +1467,6 @@ private:
             __android_log_print(ANDROID_LOG_INFO, "DroidDeckXR", "PICO cleanup frames gpu=%llu accepted=%llu",
                 (unsigned long long)gpuFrames_.Received(), (unsigned long long)uploadedFrames_);
         steamVrEye_.stop();
-        localVrsEye_.stop();
         receiver_.Stop();
         if (context_ != EGL_NO_CONTEXT && eglGetCurrentContext() == context_) glFinish();
         if (picoControllerDevice_ && !cinema_.enabled)

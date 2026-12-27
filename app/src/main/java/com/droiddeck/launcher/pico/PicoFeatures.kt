@@ -24,7 +24,6 @@ internal object PicoFeatures {
     const val SEND_BODY = 8
     const val MORE_JOINTS = 16
     const val STEAMVR_EYE = 256
-    const val LOCAL_VRS_EYE = 2048
 
     fun prefs(context: Context) = context.getSharedPreferences("pico-space", Context.MODE_PRIVATE)
     fun automaticUpdates(context: Context) = prefs(context).getBoolean("automaticUpdates", false)
@@ -56,7 +55,6 @@ internal object PicoFeatures {
                 flags = flags or LEFT_HAND or RIGHT_HAND
             if (eyes && p.getBoolean("eyeOsc", false)) flags = flags or SEND_GAZE
             if (headset() && granted(context, EYES) && p.getBoolean("steamVrEye", false)) flags = flags or STEAMVR_EYE
-            if (headset() && granted(context, EYES) && p.getBoolean("localVrsEye", false)) flags = flags or LOCAL_VRS_EYE
             if (p.getBoolean("faceOsc", false) && available(context, FACE)) flags = flags or SEND_FACE
             if (headset() && (flags and (SEND_GAZE or SEND_FACE)) != 0 && p.getBoolean(LEGACY_ENABLED_KEY, false))
                 flags = flags or LEGACY_VRCFT

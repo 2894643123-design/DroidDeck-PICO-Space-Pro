@@ -32,7 +32,7 @@ wait
 """
         env = dict(os.environ, DD_SPAWN_DAEMONS="1", DDNATV_ROOT="guest", DD_SPAWN="socket",
                    DD_SPAWN_SESSION="3", delay="0", compositor="1", program="1", spawn="1")
-        marker = options.pop("marker", "droiddeck-vrc-vrs")
+        marker = options.pop("marker", "droiddeck-vrc-perf")
         env.update(options)
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -49,7 +49,8 @@ wait
         self.assertEqual(f"1 {SPAWN} -- {OBSERVER}", self.route(delay="59", marker="droiddeck-vrc-perf"))
 
     def test_no_redundant_observer_without_ready_runtime_or_opt_in(self):
-        for options in (dict(marker=""), dict(delay="60"), dict(compositor="0"), dict(program="0")):
+        for options in (dict(marker=""), dict(marker="droiddeck-vrc-vrs"), dict(delay="60"),
+                        dict(compositor="0"), dict(program="0")):
             with self.subTest(options=options):
                 self.assertEqual("", self.route(**options))
 

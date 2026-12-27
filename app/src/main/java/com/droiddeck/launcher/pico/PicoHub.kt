@@ -374,7 +374,8 @@ private fun ChildProcessCard(host: PicoHubActivity, f: DeviceFacts) {
             f.running -> "会话正在运行。如需改系统设置，请先退出会话。"
             action == PicoChildProcessAction.FIX -> "当前启动方式需要系统明确关闭该限制。普通原生模式通常无需改；PRoot 诊断模式需要检查。"
             action == PicoChildProcessAction.RESTORE -> "当前可启动。若只是为排错临时关闭，结束 PRoot 调试并回到原生模式后可恢复系统限制。"
-            status == PhantomProcessStatus.UNCOUNTED -> "可以直接启动。如果 Steam 在游戏启动时退出，可先尝试下方的 Linux 精简选项。"
+            status == PhantomProcessStatus.UNCOUNTED && PicoFeatures.spacePro() -> "保持系统原值即可。后台应用也会占用可用名额。"
+            status == PhantomProcessStatus.UNCOUNTED -> "可以直接启动。如果 Steam 在游戏启动时退出，可先尝试「Steam Linux 精简」。"
             else -> "可以直接启动。"
         }, if (action == PicoChildProcessAction.FIX) Hint else Dim)
         if (action != PicoChildProcessAction.NONE) {
@@ -403,15 +404,19 @@ private fun ChildProcessCard(host: PicoHubActivity, f: DeviceFacts) {
         if (PicoProcessBudget.supported) {
             val budget by PicoProcessBudget.status.collectAsState()
             if (budget.message.isNotBlank()) Note(budget.message, if (budget.pending) Hint else Sea)
-            Note("在「组件安装」页可为下次 Steam 会话选择临时 64。")
+            if (PicoFeatures.spacePro() && action == PicoChildProcessAction.NONE && !f.running && !f.stopping && !budget.pending && !budget.armed) {
+                Note(if (PicoLinuxSlim.leanVrEnabled(host)) "SteamVR 精简启动已开启。可直接启动，无需电脑或无线调试。"
+                    else "可在「组件安装 → 子进程与稳定性」开启 SteamVR 精简启动。")
+            }
         }
         TextButton(onClick = host::refreshFacts) { Text("重新检查") }
     }
 }
 
 @Composable
-private fun ProcessBudgetControls(host: PicoHubActivity, allowed: Boolean) {
+private fun ProcessBudgetControls(host: PicoHubActivity, allowed: Boolean, revision: Int) {
     val state by PicoProcessBudget.status.collectAsState()
+    var advanced by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var dialog by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -421,12 +426,25 @@ private fun ProcessBudgetControls(host: PicoHubActivity, allowed: Boolean) {
         state.armed -> "下次 Steam 临时 64"
         else -> "沿用系统设置"
     }
+    if (PicoFeatures.spacePro()) {
+        SwitchRow("SteamVR 精简启动",
+            "从 DD 直接启动 SteamVR 或 VRChat 时使用单个 Xwayland，暂停 Steam 视频采集、内置拼音和额外启动器调度。保留游戏声音和语音。普通窗口和双手柄大屏不受此开关影响。",
+            remember(host, revision) { PicoLinuxSlim.leanVrEnabled(host) }, enabled = allowed && !busy) { host.chooseSetting(PicoLinuxSlim.LEAN_VR, it) }
+        Note("为系统默认的 32 个子进程上限减少后台占用。无需电脑、Root 或无线调试。退出整个 Steam 会话后再启动生效。")
+    }
     StateLine("子进程上限", title, !state.pending)
     if (state.message.isNotBlank()) Note(state.message, if (state.pending) Hint else Dim)
     if (!state.active && state.reading != null) Note("上次读取的系统上限为 " + state.reading!!.effective)
     if (!allowed || busy) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         return
+    }
+    if (PicoFeatures.spacePro() && !state.pending && !state.active && !state.armed) {
+        TextButton(onClick = { advanced = !advanced }) {
+            Text(if (advanced) "收起高级诊断" else "高级诊断 · 临时调整上限")
+        }
+        if (!advanced) return
+        Note("无线调试无法打开时，请保留系统原值。临时调整会影响头显上的所有应用。", Hint)
     }
     if (state.pending) {
         Launch("连接并恢复原值", Icons.Rounded.Undo, main = true, modifier = Modifier.fillMaxWidth()) { dialog = true }
@@ -616,7 +634,7 @@ private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.P
             Note("手动导入的 Proton 版本单独保留。Steam 客户端和游戏由 Valve 管理，联网时仍可能要求升级。")
         }
         if (PicoProcessBudget.supported) Group("子进程与稳定性", Icons.Rounded.Tune) {
-            ProcessBudgetControls(host, allowed)
+            ProcessBudgetControls(host, allowed, revision)
         }
     })
 }
@@ -685,7 +703,7 @@ private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, re
                 }
                 Note("比例越低，游戏请求绘制的像素越少，远处文字也可能变模糊。仅对 VRChat 生效，重启 SteamVR 后应用。")
                 setting(PicoVrChatPerformance.MONITOR, "显示 VRChat 提交帧率",
-                    "仅在本机统计游戏提交的新帧和耗时。退出后可在这里查看上次有效样本。", default = PicoVrChatPerformance.DEFAULT_MONITOR)
+                    "开启后在本机统计游戏提交的新帧和耗时，重新进入 SteamVR 生效。关闭后不启动统计进程。", default = PicoVrChatPerformance.DEFAULT_MONITOR)
                 if (prefs.getBoolean(PicoVrChatPerformance.MONITOR,PicoVrChatPerformance.DEFAULT_MONITOR)) {
                     val recent by PicoVrChatPerformance.last.collectAsState()
                     val data = recent
@@ -705,31 +723,7 @@ private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, re
                 }
             }
             if (PicoFeatures.headset()) setting("steamVrEye","将视线共享给 SteamVR（实验）","仅向支持的 SteamVR 应用提供眼动输入；与注视分区、OSC 独立，不提高帧率。需要系统眼动权限，重新进入 SteamVR 生效。",PicoFeatures.EYES)
-            if (PicoFeatures.headset()) {
-                setting(PicoVrChatVrs.ENABLED, "VRChat 硬件 VRS（头显合成）",
-                    "识别到 VRChat 的双眼画面后，中央按 1×1、外围按 2×2 着色。仅改变头显合成，游戏自身仍按原分辨率绘制。重新进入 SteamVR 生效。",
-                    default = PicoVrChatVrs.DEFAULT_ENABLED)
-                if (prefs.getBoolean(PicoVrChatVrs.ENABLED, PicoVrChatVrs.DEFAULT_ENABLED)) {
-                    setting(PicoVrChatVrs.GAZE, "清晰区跟随眼动",
-                        "关闭时固定在中央。开启后视线只用于本机合成，丢失追踪时恢复全清晰。无需开启 OSC 或共享眼动。",
-                        PicoFeatures.EYES, default = PicoFeatures.granted(host, PicoFeatures.EYES))
-                    val last by PicoVrChatVrs.last.collectAsState()
-                    val result = last
-                    val status = when {
-                        prefs.getBoolean(PicoVrChatVrs.GAZE, false) && !PicoFeatures.granted(host,PicoFeatures.EYES) -> "等待眼动权限"
-                        result == null -> "待检测"
-                        !result.verified -> "硬件校验未通过，已恢复全清晰"
-                        result.scene == 0 -> "硬件通过，未检测到 VRChat 双眼帧"
-                        result.applied == 0 -> "已识别画面，暂未应用"
-                        else -> (if (result.dynamic) "眼动" else "固定") + " · 已应用 ${result.applied} / ${result.scene} 帧"
-                    }
-                    StateLine("上次合成检测", status, (result?.applied ?: 0) > 0 && result?.verified == true)
-                    Note("与下方的注视清晰区共用范围设置。VRChat 双眼画面优先使用 VRS，两种效果不会叠加。")
-                }
-            }
             setting("vrFocus","SteamVR 注视清晰区（头显合成）","只在头显合成时降低外圈清晰度，不降低 VRChat 等游戏自身的渲染负载。眼动无效时恢复全画面。",PicoFeatures.EYES)
-            if (PicoFeatures.headset() && (BuildConfig.DEBUG || prefs.getBoolean("localVrsEye",false)))
-                setting("localVrsEye","独立 VRS 测试程序眼动输出","仅供本机独立实验程序使用。使用上方的 VRChat 合成无需开启此项。",PicoFeatures.EYES)
             if (PicoFeatures.headset()) {
                 val lightOutput = PicoFeatures.spacePro()
                 Choices("SteamVR 每眼游戏渲染建议", listOfNotNull(
@@ -753,7 +747,7 @@ private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, re
                     host.updateSettings(mapOf(PicoVrChatFps.KEY to it))
                 }
                 Note("仅 SteamVR 已启动且未选择 --no-vr 时添加 VRChat 官方帧率上限；下一次启动 Steam 生效。不覆盖其他自定义启动参数。")
-                if (prefs.getBoolean("vrFocus", false) || prefs.getBoolean(PicoVrChatVrs.ENABLED, PicoVrChatVrs.DEFAULT_ENABLED)) {
+                if (prefs.getBoolean("vrFocus", false)) {
                     Choices("SteamVR 注视清晰区", listOf(
                         PicoSteamVrRenderTarget.FOCUS_REFERENCE to "均衡 33×31%",
                         PicoSteamVrRenderTarget.FOCUS_SLIM to "偏窄 29×33%",
@@ -763,8 +757,6 @@ private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, re
                         host.updateSettings(mapOf(PicoSteamVrRenderTarget.FOCUS_RANGE_KEY to it))
                     }
                     Note("按每眼投影宽×高计算，前两档参考 PimaxXR / Varjo 的公开设置。重新进入沉浸模式后生效。")
-                }
-                if (prefs.getBoolean("vrFocus", false)) {
                     Choices("SteamVR 注视点外围分辨率", listOf(2 to "1/2", 3 to "1/3（默认）", 4 to "1/4"),
                         PicoSteamVrRenderTarget.peripheral(prefs.getInt(PicoSteamVrRenderTarget.PERIPHERY_KEY,
                             PicoSteamVrRenderTarget.PERIPHERY_DEFAULT))) {
@@ -803,6 +795,7 @@ private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, re
             SwitchRow("息屏后保留 Steam 5 分钟",
                 "后台行为选「原生」时，短暂摘下头显可继续启动游戏。头显仍会息屏，期间耗电可能增加。手动暂停始终生效。",
                 prefs.getBoolean(PicoScreenGrace.KEY,true)) { host.chooseSetting(PicoScreenGrace.KEY,it) }
+            if (PicoLinuxSlim.leanVrEnabled(host)) Note("精简启动已为 SteamVR 和 VRChat 直接启动启用下两项。这里可为其他 Steam 会话单独设置。")
             setting(PicoLinuxSlim.ONE_XWAYLAND,"使用单个 Xwayland",
                 "少开一个 X11 显示进程。若 Steam 界面、游戏窗口或焦点异常，请关闭后重开会话。")
             setting(PicoLinuxSlim.DISABLE_CAPTURE,"关闭 Steam 视频采集",

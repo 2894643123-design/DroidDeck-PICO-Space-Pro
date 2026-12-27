@@ -9,7 +9,7 @@ internal object PicoVrChatPerformance {
     const val KEY = "vrChatResolutionScale"
     const val MONITOR = "vrChatFrameStats"
     const val AUTO = 0
-    const val DEFAULT_MONITOR = true
+    const val DEFAULT_MONITOR = false
     val choices = listOf(AUTO, 75, 60, 45)
     fun scale(value: Int) = value.takeIf { it in choices } ?: AUTO
     fun requested(context: Context) = scale(PicoFeatures.prefs(context).getInt(KEY, if (PicoFeatures.spacePro()) 45 else AUTO))
@@ -52,19 +52,25 @@ internal object PicoVrChatPerformance {
         return Report(gameRate, gpu, cpu, seconds, shown, appGpu, timeouts, timeoutPresents)
     }
 
-    fun publish(context: Context, comparing: Boolean = false) {
+    fun publish(context: Context, comparing: Boolean = false): Boolean {
         last.value = null
         val prefs = PicoFeatures.prefs(context)
         val testScale = choices.firstOrNull { PicoSessionChecks.enabled(context,"DD_PICO_VRC_SCALE=$it") }
         val request = testScale ?: requested(context)
         val dir = File(context.filesDir, ".wayland-rt")
-        runCatching {
+        val monitor = comparing || prefs.getBoolean(MONITOR, DEFAULT_MONITOR)
+        return runCatching {
             check(dir.isDirectory || dir.mkdirs())
-            publish(dir, request, prefs.getBoolean(MONITOR, DEFAULT_MONITOR), comparing)
-        }.onFailure { android.util.Log.w("DroidDeckPico", "VRChat performance settings unavailable") }
+            publish(dir, request, monitor, comparing)
+            monitor
+        }.getOrElse {
+            android.util.Log.w("DroidDeckPico", "VRChat performance settings unavailable")
+            false
+        }
     }
 
     fun publish(dir: File, request: Int, monitor: Boolean, comparing: Boolean = false) {
+        File(dir, "droiddeck-vrc-vrs").delete()
         val scaleFile = File(dir,"droiddeck-vrc-scale")
         val statsFile = File(dir,"droiddeck-vrc-perf")
         if (scale(request) == AUTO) check(!scaleFile.exists() || scaleFile.delete())

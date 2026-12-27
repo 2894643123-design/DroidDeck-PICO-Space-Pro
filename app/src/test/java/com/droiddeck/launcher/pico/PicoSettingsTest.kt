@@ -41,16 +41,20 @@ class PicoSettingsTest {
         assertEquals(0,PicoFeatures.options(app,true))
     }
 
-    @Test fun localVrsRequiresPermissionAndIndependentOptIn() {
+    @Test fun legacyVrsSwitchCannotReadGazeOrEnableSteamVrEyeSharing() {
         val app = RuntimeEnvironment.getApplication()
         org.robolectric.shadows.ShadowBuild.setBrand("PICO")
-        PicoFeatures.prefs(app).edit().putBoolean("localVrsEye", true).commit()
+        PicoFeatures.prefs(app).edit().putBoolean("localVrsEye", true)
+            .putBoolean("vrChatCompositeVrs", true).putBoolean("vrChatCompositeVrsGaze", true).commit()
         assertEquals(0, PicoFeatures.options(app, false))
         org.robolectric.Shadows.shadowOf(app).grantPermissions(PicoFeatures.EYES)
-        assertEquals(PicoFeatures.LOCAL_VRS_EYE, PicoFeatures.options(app, false))
+        assertEquals(0, PicoFeatures.options(app, false))
         assertEquals(0, PicoFeatures.options(app, true))
-        PicoFeatures.prefs(app).edit().putBoolean("localVrsEye", false).putBoolean("steamVrEye", true).commit()
+        PicoFeatures.prefs(app).edit().putBoolean("steamVrEye", true).putBoolean("wideFocus", true).commit()
         assertEquals(PicoFeatures.STEAMVR_EYE, PicoFeatures.options(app, false))
+        assertEquals(PicoFeatures.FOVEATE, PicoFeatures.options(app, true))
+        PicoFeatures.prefs(app).edit().putBoolean("vrFocus", true).commit()
+        assertEquals(PicoFeatures.STEAMVR_EYE or PicoFeatures.FOVEATE, PicoFeatures.options(app, false))
     }
 
     @Test fun importedTunnelCannotRouteAnotherApp() {

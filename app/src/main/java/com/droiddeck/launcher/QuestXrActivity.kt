@@ -17,7 +17,6 @@ import com.droiddeck.launcher.pico.PicoGripPanel
 import com.droiddeck.launcher.pico.PicoFeatures
 import com.droiddeck.launcher.pico.PicoPackages
 import com.droiddeck.launcher.pico.PicoSteamVrRenderTarget
-import com.droiddeck.launcher.pico.PicoVrChatVrs
 import com.droiddeck.launcher.pico.PicoVrChatPerformance
 import com.droiddeck.launcher.pico.PicoSessionChecks
 import com.droiddeck.launcher.session.QuestExperimental
@@ -39,8 +38,7 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
     private var sessionId: String? = null
     private var cinema: PicoCinema? = null
     private var diagnostic = false
-    private var vrsFlags = 0
-    private var vrsOnlyTest = false
+    private var timingOnlyTest = false
     private var picoTarget = PicoSteamVrRenderTarget.REDUCED
     private var gripEditor: PicoGripEditor? = null
     private var gripPanel: PicoGripPanel? = null
@@ -57,18 +55,11 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
         diagnostic = intent.getBooleanExtra("pico_test", false) &&
             (cinemaMode || (BuildConfig.DEBUG && PicoFeatures.headset() && !SessionState.running))
         if (!cinemaMode && PicoFeatures.headset()) {
-            val trial = if (diagnostic) null else PicoVrChatVrs.trial(this)
-            vrsOnlyTest = trial != null
+            timingOnlyTest = !diagnostic && PicoSessionChecks.enabled(this, "DD_PICO_VRC_TIMING=1")
             picoTarget = PicoSteamVrRenderTarget.requested(this, PicoSessionChecks.enabled(this, "DD_PICO_LOW_TARGET=1"))
-            vrsFlags = when {
-                !diagnostic -> PicoVrChatVrs.options(this, trial)
-                BuildConfig.DEBUG && intent.getBooleanExtra("pico_vrs_probe", false) -> PicoVrChatVrs.FIXED_FLAG
-                else -> 0
-            }
-            PicoVrChatVrs.last.value = null
         }
         if (cinemaMode && !diagnostic) PicoCinemaPresentation.enter(this)
-        if (vrsOnlyTest) {
+        if (timingOnlyTest) {
             copyTestFlags = when {
                 PicoSessionChecks.enabled(this, "DD_PICO_GPU_ACK=sync") -> 8
                 PicoSessionChecks.enabled(this, "DD_PICO_GPU_ACK=fence") -> 16
@@ -105,16 +96,16 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
     fun onPicoControllerDevice(): Boolean = PicoFeatures.headset()
 
     @androidx.annotation.Keep
-    fun onPicoCpuFrameTest(): Boolean = vrsOnlyTest && PicoSessionChecks.enabled(this, "DD_PICO_XR_TRANSFER=cpu")
+    fun onPicoCpuFrameTest(): Boolean = timingOnlyTest && PicoSessionChecks.enabled(this, "DD_PICO_XR_TRANSFER=cpu")
 
     @androidx.annotation.Keep
     fun onPicoAhbFrames(): Boolean = !cinemaMode && !diagnostic && PicoFeatures.headset() &&
         (PicoSteamVrRenderTarget.spacePro(android.os.Build.MODEL) ||
-            (vrsOnlyTest && PicoSessionChecks.enabled(this, "DD_PICO_XR_TRANSFER=ahb")))
+            (timingOnlyTest && PicoSessionChecks.enabled(this, "DD_PICO_XR_TRANSFER=ahb")))
 
     @androidx.annotation.Keep
     fun onPicoAhbReadMode(): Int = when {
-        !BuildConfig.DEBUG || !vrsOnlyTest || !PicoSteamVrRenderTarget.spacePro(android.os.Build.MODEL) -> 0
+        !BuildConfig.DEBUG || !timingOnlyTest || !PicoSteamVrRenderTarget.spacePro(android.os.Build.MODEL) -> 0
         PicoSessionChecks.enabled(this, "DD_PICO_AHB_READ=profile") -> 1
         PicoSessionChecks.enabled(this, "DD_PICO_AHB_READ=slots") -> 2
         else -> 0
@@ -186,8 +177,8 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
         .getString(PicoFeatures.LEGACY_NAMES_KEY, "").orEmpty().take(4096)
 
     fun onPicoOptions(): Int {
-        if (diagnostic && !cinemaMode) return 32 or vrsFlags
-        if (vrsOnlyTest) return vrsFlags
+        if (diagnostic && !cinemaMode) return 32
+        if (timingOnlyTest) return 0
         if (sensorCheck()) {
             var flags = 32 or PicoFeatures.SEND_BODY or PicoFeatures.MORE_JOINTS
             if (PicoFeatures.available(this,PicoFeatures.EYES)) flags = flags or PicoFeatures.FOVEATE or PicoFeatures.SEND_GAZE
@@ -195,20 +186,11 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
             if (PicoFeatures.available(this,PicoFeatures.HANDS)) flags = flags or PicoFeatures.LEFT_HAND or PicoFeatures.RIGHT_HAND
             return flags
         }
-        return PicoFeatures.options(this, cinemaMode) or vrsFlags
-    }
-
-    @androidx.annotation.Keep
-    fun onPicoVrsStatus(verified: Boolean, scene: Int, applied: Int, fresh: Int) {
-        if (!diagnostic && vrsFlags != 0) {
-            PicoVrChatVrs.last.value = PicoVrChatVrs.Status(
-                verified, vrsFlags and PicoVrChatVrs.TRACKED_FLAG != 0, scene, applied, fresh
-            )
-        }
+        return PicoFeatures.options(this, cinemaMode)
     }
 
     fun onPicoCapabilities(requested: Int, ready: Int, live: Int) {
-        if (vrsOnlyTest) return
+        if (timingOnlyTest) return
         if (diagnostic && !cinemaMode) return
         if (sensorCheck()) {
             Log.i("DroidDeckPico", "Local probe ready=$ready valid=$live")
@@ -266,13 +248,12 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
             steamVrStarted = true
             Thread({
                 try {
+                    var monitorFrames = false
                     val started = synchronized(steamVrLock) {
                         if (closing || !sessionAlive()) false else {
                             steamVrOwner = this
                             if (PicoFeatures.headset()) {
-                                if (!PicoVrChatVrs.publish(this, vrsFlags))
-                                    Log.w("DroidDeckPico", "VRS scene check unavailable")
-                                PicoVrChatPerformance.publish(this, vrsOnlyTest)
+                                monitorFrames = PicoVrChatPerformance.publish(this, timingOnlyTest)
                                 if (!PicoSteamVrRenderTarget.publish(this, picoTarget))
                                     Log.w("DroidDeckPico", "Using native SteamVR render recommendation: could not publish PICO setting")
                             } else PicoSteamVrRenderTarget.clear(this)
@@ -292,10 +273,10 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
                             break
                         }
                         val pausedBefore = guestPaused()
-                        val status = SteamVr.status(this)
+                        val status = SteamVr.poll(this, steamVrStatus)
                         val paused = pausedBefore || guestPaused()
                         if (!paused) steamVrStatus = status
-                        if (!paused && PicoFeatures.headset() && status == SteamVr.Status.RUNNING)
+                        if (monitorFrames && !paused && status == SteamVr.Status.RUNNING)
                             PicoVrChatPerformance.sample(this)
                         if (needsFace) {
                             vrChatPid = if (!paused && status == SteamVr.Status.RUNNING)
@@ -338,8 +319,7 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
 
     @androidx.annotation.Keep
     fun onPicoRuntimeFlags(): Int =
-        copyTestFlags or (if (nativeExitRequested) 1 else 0) or (if (resumedForTracking && vrChatActive && !closing) 2 else 0) or
-            (if (vrsFlags != 0 && resumedForTracking && !closing && steamVrStatus == SteamVr.Status.RUNNING) 4 else 0)
+        copyTestFlags or (if (nativeExitRequested) 1 else 0) or (if (resumedForTracking && vrChatActive && !closing) 2 else 0)
 
     @androidx.annotation.Keep
     fun onPicoFaceTeardownAllowed(): Boolean = !isDestroyed

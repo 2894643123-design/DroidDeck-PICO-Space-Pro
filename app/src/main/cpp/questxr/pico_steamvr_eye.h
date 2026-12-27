@@ -10,7 +10,6 @@ class SteamVrEyeSender {
     using Packet = droiddeck::picoeye::Packet;
     int socket_ = -1;
     std::string marker_;
-    std::string privateTarget_;
     sockaddr_un target_{};
     socklen_t addressSize_ = 0;
 public:
@@ -34,23 +33,8 @@ public:
         marker_ = marker;
     }
 
-    void startLocalVrs(const std::string &directory, bool enabled) {
-        stop();
-        if (!enabled) return;
-        namespace pe = droiddeck::picoeye;
-        privateTarget_ = directory + "/droiddeck-vrs-eye-v1.sock";
-        addressSize_ = pe::address(privateTarget_.c_str(), target_);
-        if (!addressSize_) { privateTarget_.clear(); return; }
-        socket_ = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    }
-
     void send(const XrVector3f *direction, bool tracked) const {
         if (socket_ < 0) return;
-        if (!privateTarget_.empty()) {
-            struct stat receiver{};
-            if (lstat(privateTarget_.c_str(), &receiver) != 0 || !S_ISSOCK(receiver.st_mode) ||
-                (receiver.st_mode & 0777) != 0600 || receiver.st_uid != getuid()) return;
-        }
         namespace pe = droiddeck::picoeye;
         Packet p{};
         p.capturedNs = pe::monotonicNow();
@@ -69,7 +53,6 @@ public:
         socket_ = -1;
         if (!marker_.empty()) unlink(marker_.c_str());
         marker_.clear();
-        privateTarget_.clear();
     }
 };
 } // namespace ddp

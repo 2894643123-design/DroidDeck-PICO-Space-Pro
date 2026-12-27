@@ -1379,7 +1379,9 @@ class SessionService : Service() {
         if (SessionState.mode == MODE_STEAM) guest.add("DD_MANGOAPP=" + (if (SessionPrefs.mangoapp(this)) "1" else "0"))
         if (SessionState.mode == MODE_STEAM) {
             guest.addAll(SessionPrefs.steamUiEnvironment(this))
-            guest.addAll(com.droiddeck.launcher.pico.PicoLinuxSlim.environment(this, steamSession = true))
+            guest.addAll(com.droiddeck.launcher.pico.PicoLinuxSlim.environment(
+                this, steamSession = true, steamVr = SessionState.steamVr, gameId = SessionState.gameId
+            ))
         }
         SessionPaths.current()?.let { SessionArtifacts.markRpcs3Log(it, LinuxRuntime.rootDir(this)) }
         SessionState.steamClientArch = if (steamHere) SessionPrefs.steamClientArch(this) else null
@@ -1506,7 +1508,8 @@ class SessionService : Service() {
         val micFifo = if (wantsMic) File(audioDir, "mic.fifo") else null
 
         val audioLog = File(sessionDir, "audio.log")
-        val pulse = PulseAudioComponent(this, micFifo?.absolutePath)
+        val spaceProSteam = SessionState.mode == MODE_STEAM && com.droiddeck.launcher.pico.PicoFeatures.spacePro()
+        val pulse = PulseAudioComponent(this, micFifo?.absolutePath, spaceProSteam)
         pulse.setLogFile(audioLog)
         pulse.attach(this)
         guest.add("PULSE_SERVER=unix:" + pulse.socket().absolutePath)
