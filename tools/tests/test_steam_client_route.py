@@ -161,12 +161,13 @@ export -f curl python3 chmod ln sha256sum
             self.assertFalse((base / 'unexpected').exists())
             self.assertFalse((cache / filename).exists())
 
-    def run_guest(self, snippet, route='auto'):
+    def run_guest(self, snippet, route='auto', workers=False):
         script = INSTALL.read_text(encoding='utf-8')
-        helpers = script[script.index('nap() {'):script.index('parallel=$')]
+        helpers = script[script.index('nap() {'):script.index('fetch_manifest() {' if workers else 'parallel=$')]
         setup = r'''
 set -eu
 export HOME="$PWD"
+export DD_STEAM_PARALLEL=4 DD_STEAM_FLOCK=flock
 work="$HOME"
 cdn_list="https://client-update.steamstatic.com https://client-update.akamai.steamstatic.com https://client-update.fastly.steamstatic.com"
 sync=
@@ -239,6 +240,106 @@ transfer_options "${cdn_order[0]}/test"
 transfer_options "${cdn_order[2]}/test"
 [ -z "$quick_switch" ]
 [[ "${limits[*]}" = *"--connect-timeout 30 --speed-limit 4096 --speed-time 60"* ]]
+''')
+
+    @unittest.skipUnless(shutil.which('flock') and shutil.which('sha256sum'), 'Linux guest utilities required')
+    def test_parallel_workers_share_a_verified_replacement(self):
+        self.run_guest(r'''
+curl() {
+    local uri="${@: -1}"
+    [[ "$uri" == "${servers[0]}/"* ]] && { printf x >> failed0; printf 503; return 22; }
+    [[ "$uri" == "${servers[1]}/"* ]] && { printf x >> failed1; printf 503; return 22; }
+    [[ "$uri" == "${servers[2]}/"* ]] || return 3
+    printf abc > "$dest"
+    printf 200
+}
+[ "$parallel" = 4 ]
+sum=$(printf abc | sha256sum | cut -d' ' -f1)
+for k in {1..34}; do printf 'part%d item%d %s 3\n' "$k" "$k" "$sum"; done > parts
+run_parallel parts cache || exit 1
+for k in {1..34}; do [ "$(cat "cache/item$k")" = abc ]; done
+printf 'verified=34 first=%d second=%d\n' "$(wc -c < failed0)" "$(wc -c < failed1)"
+for f in failed0 failed1; do
+    [ "$(wc -c < "$f")" -le "$parallel" ]
+done
+''', workers=True)
+
+    def test_only_verified_failover_is_shared_by_fresh_workers(self):
+        self.run_guest(r'''
+curl() {
+    local uri="${@: -1}"
+    if [[ "$uri" == "${servers[0]}/"* ]]; then
+        printf A >> attempts
+        printf 503
+        return 22
+    elif [[ "$uri" == "${servers[1]}/"* ]]; then
+        printf B >> attempts
+        printf bad > "$dest"
+    else
+        printf C >> attempts
+        printf yes > "$dest"
+    fi
+    printf 200
+}
+sha256sum() {
+    local hash path
+    read -r hash path
+    [ "$hash" = expected ] && [ "$(cat "$path")" = yes ]
+}
+( fetch_part fetch_one cache/first 3 expected test )
+( fetch_part fetch_one cache/next 3 expected test )
+[ "$(cat attempts)" = ABCC ]
+[ "${cdn_order[*]}" = "${servers[*]}" ]
+mkdir fresh
+work=$PWD/fresh
+( fetch_part fetch_one cache/another 3 expected test )
+[ "$(cat attempts)" = ABCCABC ]
+''')
+
+    def test_manual_or_unconfigured_route_never_reordered_by_a_worker(self):
+        for route in ('default', 'akamai', 'fastly', None):
+            with self.subTest(route=route):
+                self.run_guest(r'''
+printf '%s\n' "${cdn_order[1]}" > "$work/preferred"
+attempt() {
+    printf '%s\n' "$1" >> attempts
+    [ "${1%/*}" != "${cdn_order[0]}" ]
+}
+fetch_part attempt cache/a 6 expected a
+fetch_part attempt cache/b 6 expected b
+printf '%s\n' "${cdn_order[0]}/a" "${cdn_order[1]}/a" "${cdn_order[0]}/b" "${cdn_order[1]}/b" > expected
+cmp attempts expected
+''', route)
+
+    def test_shared_preference_cannot_add_an_untrusted_host_or_lose_slow_fallback(self):
+        self.run_guest(r'''
+attempt() {
+    transfer_options "$1"
+    printf '%s %s\n' "${1%/*}" "${quick_switch:-last}" >> attempts
+    return 1
+}
+for hint in "https://example.invalid" "0" "${servers[2]}"; do
+    printf '%s\n' "$hint" > "$work/preferred"
+    : > attempts
+    if fetch_part attempt cache/part 10 expected block; then exit 1; fi
+    if [ "$hint" = "${servers[2]}" ]; then
+        order=(2 0 1)
+    else
+        order=(0 1 2)
+    fi
+    printf '%s 1\n%s 1\n%s last\n' "${servers[order[0]]}" "${servers[order[1]]}" "${servers[order[2]]}" > expected
+    cmp attempts expected
+done
+''')
+
+    def test_cache_hit_and_incomplete_download_do_not_publish_a_route(self):
+        self.run_guest(r'''
+sha256sum() { cat >/dev/null; }
+curl() { printf abc > "$dest"; printf 206; return 28; }
+fetch_part fetch_one cache/a 3 expected part
+[ ! -e "$work/preferred" ]
+fetch_part fetch_one cache/a 3 expected part
+[ ! -e "$work/preferred" ]
 ''')
 
     def test_partial_file_survives_switch_and_checksum_is_still_required(self):

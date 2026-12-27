@@ -277,6 +277,38 @@ progress() {
   step "downloading Steam: $2 ($i/$total), $mb of $((total_bytes / 1000000)) MB${3:+ - $3}"
 }
 
+verified_part() {
+  local dest=$1 sum=$2 finished=$3 host=${4%/*}
+  echo "$sum  $dest" | sha256sum -c --quiet 2>/dev/null || return 1
+  if [ "$finished" = 1 ] && [ "$host" != "${cdn_order[0]}" ]; then
+    if [ "$route" = auto ]; then printf '%s\n' "$host" >> "$work/preferred" || :; fi
+    route_notice "$host"
+  fi
+  return 0
+}
+
+fetch_part() {
+  local method=$1 dest=$2 size=$3 sum=$4 block=$5 host preferred=
+  local -a ranked=("${cdn_order[@]}")
+  local -a cdn_order=()
+  if [ "$route" = auto ] && [ -s "$work/preferred" ]; then
+    while IFS= read -r host; do preferred=$host; done < "$work/preferred"
+  fi
+  # A concurrent worker may have just switched. Only reorder the original trusted hosts.
+  for host in "${ranked[@]}"; do
+    if [ "$host" = "$preferred" ]; then
+      cdn_order=("$host" "${cdn_order[@]}")
+    else
+      cdn_order+=("$host")
+    fi
+  done
+  for host in "${cdn_order[@]}"; do
+    "$method" "$host/${dest##*/}" "$dest" "$size" "$sum" "$block" && return 0
+  done
+  echo "droiddeck-steam-install: ${dest##*/} failed on every CDN" >&2
+  return 1
+}
+
 fetch() {
   local url=$1 dest=$2 size=$3 sum=$4 part=$5 failures=0 bad=0 finished=0 before rc fd wait
   local -a limits
@@ -284,7 +316,7 @@ fetch() {
   transfer_options "$url"
   while :; do
     if [ -f "$dest" ] && { [ "$finished" = 1 ] || { [ "$size" -gt 0 ] && [ "$(size_of "$dest")" -ge "$size" ]; }; }; then
-      echo "$sum  $dest" | sha256sum -c --quiet 2>/dev/null && return 0
+      verified_part "$dest" "$sum" "$finished" "$url" && return 0
       rm -f "$dest"
       if [ -n "$quick_switch" ] && [ "$finished" = 1 ]; then return 1; fi
       finished=0 bad=$((bad + 1))
@@ -326,7 +358,7 @@ fetch_one() {
   transfer_options "$url"
   while :; do
     if [ -f "$dest" ] && { [ "$finished" = 1 ] || { [ "$size" -gt 0 ] && [ "$(size_of "$dest")" -ge "$size" ]; }; }; then
-      echo "$sum  $dest" | sha256sum -c --quiet 2>/dev/null && return 0
+      verified_part "$dest" "$sum" "$finished" "$url" && return 0
       rm -f "$dest"
       if [ -n "$quick_switch" ] && [ "$finished" = 1 ]; then return 1; fi
       finished=0 bad=$((bad + 1))
@@ -417,16 +449,7 @@ run_parallel() {
         index=$(claim_next) || { : > "$state/failed"; exit 1; }
         [ "$index" -gt 0 ] || exit 0
         file=${files[index]}
-        fetched=""
-        for host in "${cdn_order[@]}"; do
-          if fetch_one "$host/$file" "$dir/$file" "${sizes[index]}" "${sums[index]}" "${blocks[index]}"; then
-            if [ "$host" != "${cdn_order[0]}" ]; then route_notice "$host"; fi
-            fetched=$host
-            break
-          fi
-        done
-        if [ -z "$fetched" ]; then
-          echo "droiddeck-steam-install: $file failed on every CDN" >&2
+        if ! fetch_part fetch_one "$dir/$file" "${sizes[index]}" "${sums[index]}" "${blocks[index]}"; then
           : > "$state/failed"
           exit 1
         fi
@@ -587,15 +610,7 @@ if [ -n "$cache_only" ]; then
   while read -r block file sum size; do
     i=$((i + 1))
     progress "$cache/$file" "$block"
-    fetched=""
-    for host in "${cdn_order[@]}"; do
-      if fetch "$host/$file" "$cache/$file" "$size" "$sum" "$block"; then
-        if [ "$host" != "${cdn_order[0]}" ]; then route_notice "$host"; fi
-        fetched=$host
-        break
-      fi
-    done
-    [ -n "$fetched" ] || { echo "droiddeck-steam-install: $file failed on every CDN" >&2; exit 1; }
+    fetch_part fetch "$cache/$file" "$size" "$sum" "$block" || exit 1
     done_bytes=$((done_bytes + size))
   done < "$work/cache"
   fi
@@ -659,15 +674,7 @@ while read -r block file sum size; do
     continue
   fi
   progress "$parts/$file" "$block"
-  fetched=""
-  for host in "${cdn_order[@]}"; do
-    if fetch "$host/$file" "$parts/$file" "$size" "$sum" "$block"; then
-      if [ "$host" != "${cdn_order[0]}" ]; then route_notice "$host"; fi
-      fetched=$host
-      break
-    fi
-  done
-  [ -n "$fetched" ] || { echo "droiddeck-steam-install: $file failed on every CDN" >&2; exit 1; }
+  fetch_part fetch "$parts/$file" "$size" "$sum" "$block" || exit 1
   unzip -qo "$parts/$file" -d "$steam_root"
   : > "$parts/$file.unpacked"
   rm -f "$parts/$file"
