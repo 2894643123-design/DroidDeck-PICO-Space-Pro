@@ -1,6 +1,6 @@
 # DroidDeck 空间版 · PICO Space Pro
 
-[实机兼容性](#实机兼容性) · [第一次启动](#第一次启动) · [本机配对与自动 64](docs/PICO-process-budget.md) · [本地构建](docs/BUILD-PICO.md) · [参与贡献](CONTRIBUTING.md)
+[0.1.45 玩家使用指南](docs/PICO-0.1.45-Guide.md) · [实机兼容性](#实机兼容性) · [第一次启动](#第一次启动) · [本机配对与自动 64](docs/PICO-process-budget.md) · [本地构建](docs/BUILD-PICO.md) · [参与贡献](CONTRIBUTING.md)
 
 这是 [DroidDeck](https://github.com/Droid-Deck/DroidDeck) 的非官方实验移植，面向 PICO Space Pro。它在 Android 应用内运行 Linux 用户空间，用 Steam 管理游戏，并通过 Proton 尝试运行 Windows 游戏。保留头显原有系统，常规安装和游戏都可在头显上完成，无需电脑、Root 或无线调试。
 
