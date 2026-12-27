@@ -159,6 +159,12 @@ class PicoHubActivity : ComponentActivity() {
 
     internal fun refreshFacts() { revision++ }
 
+    internal fun openWirelessSwitch() {
+        val tool = "io.github.droiddeckspace.wireless"
+        val launch = Intent(Intent.ACTION_MAIN).setClassName(tool, "$tool.SwitchActivity")
+        if (runCatching { startActivity(launch) }.isFailure) openChildDeveloperSettings(wireless = true)
+    }
+
     internal fun openChildDeveloperSettings(wireless: Boolean = false) {
         val developer = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
             if (wireless) putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
@@ -324,7 +330,8 @@ class PicoHubActivity : ComponentActivity() {
         return DeviceFacts(runtime,arm,x64,scoped,free,openXr,
             Build.VERSION.SDK_INT >= 30 && runCatching { Environment.isExternalStorageManager() }.getOrDefault(false),
             SessionState.running, runtime && !SteamClientPrefetch.installPending(this),
-            PhantomProcessLimit.read(this), AgentAccess.commandsEnabled(this), SessionState.phase == SessionPhase.STOPPING)
+            PhantomProcessLimit.read(this), AgentAccess.commandsEnabled(this), SessionState.phase == SessionPhase.STOPPING,
+            PicoHeadroom.read(this), com.droiddeck.launcher.core.WirelessAdbFix.hasPairedLoopback(this))
     }
 }
 
@@ -341,6 +348,8 @@ internal data class DeviceFacts(
     val phantomStatus: PhantomProcessStatus? = null,
     val agentCommands: Boolean = false,
     val stopping: Boolean = false,
+    val headroom: PicoHeadroom? = null,
+    val localPairing: Boolean = false,
 ) {
     val ready get() = linux && arm != null
 }

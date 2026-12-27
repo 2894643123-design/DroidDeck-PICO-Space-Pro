@@ -676,13 +676,19 @@ object GuestWorkers {
         null
     }
 
-    /** Brings the warm workers back up to [warmTarget], one at a time, off the caller's thread. */
+    internal fun <T> keepWarm(pool: ArrayDeque<T>, slot: T, target: Int): Boolean {
+        if (pool.size >= target) return false
+        pool.addLast(slot)
+        return true
+    }
+
+    /** Brings the warm workers back up to [warmTarget] off the caller's thread. */
     private fun refill(app: Context) {
         if (warmTarget == 0 || !warming.compareAndSet(false, true)) return
         Thread({
             try {
                 while (true) {
-                    val missing = warmTarget - synchronized(slots) { warm.size }
+                    val missing = synchronized(slots) { warmTarget - warm.size }
                     if (missing <= 0) break
                     // all at once: the zygote forks them in parallel
                     val fresh = (1..missing).mapNotNull { bind(app) }
@@ -692,9 +698,9 @@ object GuestWorkers {
                             release(app, slot)
                             continue
                         }
-                        // decided once, under the lock: kept warm, or released
+                        // The launch boost can expire while these bindings are in flight.
                         val kept = synchronized(slots) {
-                            (slots[slot.index] === slot && warmTarget > 0).also { if (it) warm.addLast(slot) }
+                            slots[slot.index] === slot && keepWarm(warm, slot, warmTarget)
                         }
                         if (!kept) release(app, slot)
                     }

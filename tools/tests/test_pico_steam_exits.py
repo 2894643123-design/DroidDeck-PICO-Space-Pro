@@ -78,7 +78,7 @@ class PicoSteamExitTest(unittest.TestCase):
         _, calls = self.run_shell(functions + body, pico=pico)
         return (self.root / "states").read_text().splitlines(), calls
 
-    def launch_requests(self, *ids, pico=True, status=3):
+    def launch_requests(self, *ids, pico=True, status=3, lean=False):
         source = SESSION.read_text(encoding="utf-8")
         launch = source[source.index("    steam_launch_game() {"):source.index(START)]
         launch = launch.replace("/usr/local/bin/droiddeck-agent", "fake_agent")
@@ -88,10 +88,12 @@ class PicoSteamExitTest(unittest.TestCase):
         script = launch + r"""
 DD_LAUNCH_DIR=$PWD
 agent_status=$1
-shift
+DD_PICO_LEAN_VR=$2
+shift 2
 steam_client=(client --exec "two words")
 client() { printf 'client %s|%s|%s|%s\n' "$#" "$1" "$2" "$3" >> calls; }
 steam_bring_forward() { echo focus >> calls; }
+dd_job() { echo "worker $1" >> calls; "$@" & }
 steam_other_game_running() { return 1; }
 steam_restart_for() { echo "restart $1" >> calls; }
 kill() { echo stop >> calls; }
@@ -103,7 +105,13 @@ for id in "$@"; do
     [ ! -e steam-game ] || exit 1
 done
 """
-        return self.run_shell(script, str(status), *ids, pico=pico)[1]
+        return self.run_shell(script, str(status), str(int(lean)), *ids, pico=pico)[1]
+
+    def test_lean_vr_keeps_the_same_focus_check_in_a_session_worker(self):
+        for pico in (True, False):
+            expected = ["client 3|--exec|two words|steam://rungameid/438100", "stop", "focus"]
+            expected += ["worker steam_bring_forward"] if pico else ["agent --steam-shortcut-state 438100 6"]
+            self.assertCountEqual(self.launch_requests("438100", lean=True, pico=pico), expected)
 
     def test_pico_app_ids_preserve_client_arguments_and_focus(self):
         ids = ["1", "438100", "4294967295"]

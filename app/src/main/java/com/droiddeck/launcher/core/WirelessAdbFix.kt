@@ -1,9 +1,12 @@
 package com.droiddeck.launcher.core
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import com.droiddeck.launcher.R
+import com.droiddeck.launcher.pico.PicoFeatures
 import com.flyfishxu.kadb.Kadb
 import com.flyfishxu.kadb.cert.KadbCert
 import java.io.File
@@ -52,10 +55,17 @@ object WirelessAdbFix {
     }
 
     suspend fun pair(context: Context, host: String, port: Int, pairingCode: String) {
-        loadOrCreateIdentity(context.applicationContext)
+        val app = context.applicationContext
+        val saved = if (PicoFeatures.spacePro()) {
+            require(host == LOOPBACK && port in 1..65535 && port != TCP_PORT)
+            savedConnection(app).also { check(it == null || it.host == LOOPBACK) }
+        } else null
+        loadOrCreateIdentity(app)
         Kadb.pair(host, port, pairingCode, "DroidDeck")
-        writeAtomically(context, File(context.noBackupFilesDir, HOST_FILE), host.toByteArray())
-        writeAtomically(context, File(context.noBackupFilesDir, CONNECTION_FILE), ByteArray(0))
+        if (saved == null) {
+            writeAtomically(app, File(app.noBackupFilesDir, CONNECTION_FILE), ByteArray(0))
+            writeAtomically(app, File(app.noBackupFilesDir, HOST_FILE), host.toByteArray())
+        }
     }
 
     /**
@@ -64,6 +74,7 @@ object WirelessAdbFix {
      * Blocks until the prompt is answered or times out.
      */
     fun trustOnDevice(context: Context) {
+        check(!PicoFeatures.spacePro())
         val app = context.applicationContext
         // Already trusted, as after a reboot: Wireless debugging takes the key, and port 5555 is closed by then.
         val live = if (savedConnection(app) != null) liveConnectAddress(app) else null
@@ -98,6 +109,9 @@ object WirelessAdbFix {
     fun liveConnectAddress(context: Context): String? {
         val app = context.applicationContext
         val saved = savedConnection(app) ?: return null
+        if (PicoFeatures.spacePro() && saved.host == LOOPBACK) {
+            return runCatching { withPairedLoopback(app, null) { savedConnectionAddress(app) } }.getOrNull()
+        }
         val turnedOn = GlobalSettings.turnOnWirelessDebugging(app)
         val host = if (':' in saved.host) "[${saved.host}]" else saved.host
         if (!turnedOn) saved.port?.takeIf { answers(saved.host, it) }?.let { return "$host:$it" }
@@ -162,7 +176,9 @@ object WirelessAdbFix {
     }.getOrDefault(address is Inet4Address)
 
     fun localConnectPort(context: Context): Int? =
-        discoverConnectPort(context, LOOPBACK)
+        if (PicoFeatures.spacePro()) tlsPortProperty()?.takeUnless { it == TCP_PORT }
+            ?: findConnectPort(context, LOOPBACK, 3) { it != TCP_PORT }
+        else discoverConnectPort(context, LOOPBACK)
 
     private fun discoverConnectPort(context: Context, host: String, exclude: Int? = null): Int? =
         chooseConnectPort(host, exclude,
@@ -191,11 +207,32 @@ object WirelessAdbFix {
     }.getOrNull()?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 }
 
     /** [accept] can pass over stale services that still advertise a port Wireless debugging left. */
-    fun findConnectPort(context: Context, pairedHost: String, timeoutSeconds: Long = 12, accept: (Int) -> Boolean = { true }): Int? {
+    fun findConnectPort(context: Context, pairedHost: String, timeoutSeconds: Long = 12, accept: (Int) -> Boolean = { true }): Int? =
+        findServicePort(context, pairedHost, "_adb-tls-connect._tcp", timeoutSeconds, accept)
+
+    internal fun localPairingPort(context: Context, connection: Int?): Int? =
+        findServicePort(context, LOOPBACK, "_adb-tls-pairing._tcp", 4) {
+            it in 1..65535 && it != TCP_PORT && it != connection
+        }
+
+    internal fun serviceMatches(advertised: String?, expected: String): Boolean =
+        advertised?.trim('.')?.removeSuffix(".local")?.equals(expected, ignoreCase = true) == true
+
+    private fun findServicePort(context: Context, pairedHost: String, type: String, timeoutSeconds: Long,
+                                accept: (Int) -> Boolean): Int? {
         val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
         val paired = runCatching { InetAddress.getByName(pairedHost) }.getOrNull() ?: return null
-        val matches: (InetAddress) -> Boolean =
-            if (paired.isLoopbackAddress) ::isLocalAddress else { address -> address.address.contentEquals(paired.address) }
+        val localAddresses by lazy {
+            runCatching {
+                val cm = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
+                cm.allNetworks.flatMap { cm.getLinkProperties(it)?.linkAddresses.orEmpty() }.map { it.address }.toSet()
+            }.getOrDefault(emptySet())
+        }
+        fun matches(address: InetAddress): Boolean {
+            if (!paired.isLoopbackAddress) return address.address.contentEquals(paired.address)
+            return address.isLoopbackAddress || address in localAddresses ||
+                runCatching { NetworkInterface.getByInetAddress(address) != null }.getOrDefault(false)
+        }
         val resolvedPort = AtomicInteger(-1)
         val finished = AtomicBoolean(false)
         val latch = CountDownLatch(1)
@@ -218,8 +255,8 @@ object WirelessAdbFix {
                     }
 
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        val address = serviceInfo.host
-                        if (address != null && matches(address) && accept(serviceInfo.port) && finished.compareAndSet(false, true)) {
+                        val hosts = if (Build.VERSION.SDK_INT >= 34) serviceInfo.hostAddresses else listOfNotNull(serviceInfo.host)
+                        if (!finished.get() && hosts.any(::matches) && accept(serviceInfo.port) && finished.compareAndSet(false, true)) {
                             resolvedPort.set(serviceInfo.port)
                             latch.countDown()
                         } else {
@@ -238,31 +275,37 @@ object WirelessAdbFix {
         val discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (serviceInfo.serviceType?.contains("_adb-tls-connect._tcp") == true) {
+                if (serviceMatches(serviceInfo.serviceType, type)) {
                     synchronized(lock) {
                         if (seen.add(serviceInfo.serviceName)) queue.addLast(serviceInfo)
                     }
                     resolveNext()
                 }
             }
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                synchronized(lock) { seen.remove(serviceInfo.serviceName) }
+            }
             override fun onDiscoveryStopped(serviceType: String) { latch.countDown() }
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { latch.countDown() }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) { latch.countDown() }
         }
 
         try {
-            manager.discoverServices("_adb-tls-connect._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+            manager.discoverServices("$type.", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
             latch.await(timeoutSeconds, TimeUnit.SECONDS)
         } catch (_: Exception) {
             return null
         } finally {
+            finished.set(true)
             runCatching { manager.stopServiceDiscovery(discoveryListener) }
         }
         return resolvedPort.get().takeIf { it in 1..65535 }
     }
 
     fun setChildProcessLimit(context: Context, host: String, port: Int, enabled: Boolean) {
+        check(!PicoFeatures.spacePro()) {
+            "Space Pro 保留进程监控，请到 DD 首页选择临时上限。"
+        }
         loadOrCreateIdentity(context.applicationContext)
         Kadb.create(host, port).use { adb ->
             PhantomProcessLimit.shellCommands(enabled).forEach { command ->
@@ -279,27 +322,65 @@ object WirelessAdbFix {
     }
 
     fun setUsingSavedPairing(context: Context, enabled: Boolean) {
+        check(!PicoFeatures.spacePro()) {
+            "Space Pro 保留进程监控，请到 DD 首页选择临时上限。"
+        }
         withSavedPairing(context) { appContext, host, port -> setChildProcessLimit(appContext, host, port, enabled) }
     }
 
     fun hasSavedPairing(context: Context): Boolean = savedConnection(context.applicationContext) != null
 
+    internal fun hasPairedLoopback(context: Context): Boolean =
+        runCatching { savedConnection(context.applicationContext)?.host == LOOPBACK }.getOrDefault(false)
+
+    internal fun pairedPorts(explicit: Int?, property: Int?, saved: Int?, discover: (Set<Int>) -> Int?) = sequence {
+        fun usable(port: Int) = port in 1..65535 && port != TCP_PORT
+        if (explicit != null) {
+            require(usable(explicit))
+            yield(explicit)
+        } else {
+            val known = listOfNotNull(property, saved).filter(::usable).toMutableSet()
+            yieldAll(known)
+            repeat(3) {
+                val port = discover(known.toSet()) ?: return@sequence
+                if (!usable(port) || !known.add(port)) return@sequence
+                yield(port)
+            }
+        }
+    }
+
     internal fun <T> withPairedLoopback(context: Context, connectPort: Int?, block: ((String) -> String) -> T): T {
         val app = context.applicationContext
         val saved = checkNotNull(savedConnection(app))
         check(saved.host == LOOPBACK)
-        val port = checkNotNull(connectPort ?: tlsPortProperty() ?: saved.port)
-        require(port in 1..65535)
         loadOrCreateIdentity(app)
-        return Kadb.create(LOOPBACK, port, 2_000, 5_000).use { adb ->
-            check(adb.shell("true").exitCode == 0)
-            if (port != saved.port) saveConnection(app, LOOPBACK, port)
-            block { command ->
-                val result = adb.shell(command)
-                check(result.exitCode == 0)
-                result.output.trim()
+        var deadline = 0L
+        val ports = pairedPorts(connectPort, tlsPortProperty(), saved.port) { attempted ->
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (deadline == 0L) deadline = now + 4_000
+            val left = (deadline - now + 999) / 1000
+            if (left <= 0) null
+            else findConnectPort(app, LOOPBACK, timeoutSeconds = left) { it != TCP_PORT && it !in attempted }
+        }
+        for (port in ports) {
+            var authenticated = false
+            try {
+                Kadb.create(LOOPBACK, port, 2_000, 5_000).use { adb ->
+                    check(adb.shell("true").exitCode == 0)
+                    authenticated = true
+                    if (port != saved.port) saveConnection(app, LOOPBACK, port)
+                    return block { command ->
+                        val result = adb.shell(command)
+                        check(result.exitCode == 0)
+                        result.output.trim()
+                    }
+                }
+            } catch (e: Exception) {
+                // A failed command may already have changed the limit. Never replay the block.
+                if (authenticated) throw e
             }
         }
+        error("Paired local wireless debugging unavailable")
     }
 
     fun savedPairingIsLocal(context: Context): Boolean = savedConnection(context.applicationContext)?.host
@@ -318,6 +399,9 @@ object WirelessAdbFix {
     }
 
     fun shell(context: Context, command: String): String {
+        if (PicoFeatures.spacePro() && hasPairedLoopback(context)) {
+            return withPairedLoopback(context, null) { it(command) }
+        }
         var output = ""
         withSavedPairing(context) { appContext, host, port ->
             loadOrCreateIdentity(appContext)

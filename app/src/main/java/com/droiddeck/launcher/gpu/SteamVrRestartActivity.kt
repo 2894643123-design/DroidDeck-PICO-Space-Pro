@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.widget.TextView
 import com.droiddeck.launcher.R
 import com.droiddeck.launcher.SessionActivity
+import com.droiddeck.launcher.pico.PicoFeatures
 import com.droiddeck.launcher.session.SessionService
 import org.json.JSONObject
 
@@ -37,7 +38,9 @@ class SteamVrRestartActivity : Activity() {
                 runCatching {
                     contentResolver.call(uri, "state", null, null)?.getString("json")?.let(::JSONObject)?.optJSONObject("session")
                 }.getOrNull()
-            }, SystemClock::elapsedRealtime, SystemClock::sleep)
+            }, SystemClock::elapsedRealtime, SystemClock::sleep) {
+                PicoFeatures.spacePro() && java.io.File(noBackupFilesDir, "pico-child-limit").isFile
+            }
             if (shutdown != SteamVrRecoveryPolicy.Shutdown.COMPLETE)
                 android.util.Log.w("SteamVrRecovery", "Restarting before the session finished stopping: $shutdown")
             Process.killProcess(main.pid)

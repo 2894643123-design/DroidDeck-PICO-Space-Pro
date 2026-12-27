@@ -39,6 +39,7 @@ internal object PicoLinuxSlim {
             if (lean) {
                 add("DD_PICO_NO_STEAM_PINYIN=1")
                 add("DD_LAUNCHER_CORES=0")
+                add("DD_PICO_LEAN_VR=1")
             }
             if (slimVr) {
                 add("DD_PICO_SLIM_VR=1")

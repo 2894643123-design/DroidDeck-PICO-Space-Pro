@@ -553,10 +553,10 @@ object AgentHost {
      * droiddeckctl reaches the app.
      */
     fun guest(app: Context, command: List<String>, workdir: String = "/root", connectAdb: Boolean = true, fakeRoot: Boolean = false): ProcessBuilder {
-        val adb = AgentAdb.prepare(app)
-        val env = listOf(
+        val adb = if (connectAdb) AgentAdb.prepare(app) else null
+        val env = listOfNotNull(
             "/usr/bin/env", "HOME=/root", "PATH=$GUEST_PATH", "LANG=C.UTF-8",
-            "ADB_SERIAL=${adb.serial}", "ADB_VENDOR_KEYS=${adb.vendorKeys}", "DROIDDECK_PACKAGE=${app.packageName}",
+            adb?.let { "ADB_SERIAL=${it.serial}" }, adb?.let { "ADB_VENDOR_KEYS=${it.vendorKeys}" }, "DROIDDECK_PACKAGE=${app.packageName}",
             "DD_AGENT=1", "DD_AGENT_INBOX=${File(app.filesDir, "agent").path}", "BROWSER=/root/.local/bin/android-open", "DD_BROWSER_DISPLAY=${AgentAdb.browserDisplay}",
         )
         val shell = listOf(

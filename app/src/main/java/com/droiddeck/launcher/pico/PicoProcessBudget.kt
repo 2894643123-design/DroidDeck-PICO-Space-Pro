@@ -11,15 +11,23 @@ import java.io.File
 
 internal object PicoProcessBudget {
     data class Status(
-        val armed: Boolean = false,
+        val mode: PicoBudgetMode = PicoBudgetMode.SYSTEM,
         val active: Boolean = false,
         val pending: Boolean = false,
+        val connectionIssue: Boolean = false,
         val reading: PicoChildLimit.Reading? = null,
         val message: String = "",
     )
 
     val status = MutableStateFlow(Status())
     val supported get() = Build.VERSION.SDK_INT >= 31 && PicoFeatures.headset()
+    private const val AUTO_LIMIT = "picoAutoChildLimit"
+    private fun saved(context: Context) = PicoBudgetMode.saved(
+        PicoFeatures.spacePro(), PicoFeatures.prefs(context).getBoolean(AUTO_LIMIT, true)
+    )
+    private fun remember(context: Context, mode: PicoBudgetMode) {
+        check(PicoFeatures.prefs(context).edit().putBoolean(AUTO_LIMIT, mode == PicoBudgetMode.AUTO).commit())
+    }
     private var session: Int? = null
 
     private fun idle() = !SessionState.running && SessionState.phase != SessionPhase.STOPPING
@@ -46,35 +54,45 @@ internal object PicoProcessBudget {
     }
 
     private fun runLocal(context: Context, port: Int? = null, action: (PicoChildLimit) -> Status) {
+        var connected = false
         status.value = try {
             WirelessAdbFix.withPairedLoopback(context, port) { shell ->
+                connected = true
                 action(PicoChildLimit(shell, { save(context, it) }))
             }
         } catch (_: Exception) {
             val recovery = pending(context)
-            Status(pending = recovery, message = if (recovery) "原值尚未恢复，请重新连接本机无线调试后点恢复。"
-                else "未能核实上限。请检查本机无线调试配对和连接端口，或使用电脑 USB 工具。")
+            Status(mode = status.value.mode, pending = recovery, connectionIssue = !connected, message = when {
+                recovery -> "原值尚未恢复，请重新连接本机无线调试后点恢复。"
+                !WirelessAdbFix.hasPairedLoopback(context) -> "请先完成 DD 本机配对。"
+                !connected -> "已保存配对，尚未连通。请检查无线调试主页的连接端口。"
+                else -> "本机连接成功，但未能核实上限。请检查系统设置后重试。"
+            })
         }
     }
 
     @Synchronized
-    fun select(context: Context, arm: Boolean, port: Int? = null) {
+    fun select(context: Context, mode: PicoBudgetMode, port: Int? = null) {
         if (!supported || !idle()) return
         if (pending(context)) {
             restore(context, port)
             return
         }
-        if (!arm) {
+        if (mode == PicoBudgetMode.SYSTEM) {
+            remember(context, mode)
             status.value = Status(message = "沿用系统值，DD 不会修改上限。")
             return
         }
+        if (mode == PicoBudgetMode.AUTO && !PicoFeatures.spacePro()) return
         runLocal(context, port) { limit ->
             val current = limit.read()
-            val canArm = current.eligible && idle()
-            Status(armed = canArm, reading = current, message = when {
+            val allowed = current.eligible && idle()
+            if (allowed) remember(context, mode)
+            Status(mode = if (allowed) mode else status.value.mode, reading = current, message = when {
                 !current.monitored -> "子进程监控已关闭或状态不明，保留现有系统配置。"
                 !current.eligible -> "已有不同的系统设置，DD 不会覆盖。"
-                !canArm -> "会话已启动，本次未调整。"
+                !allowed -> "会话已启动，本次未调整。"
+                mode == PicoBudgetMode.AUTO -> "自动 64 已开启，每次启动 Steam 会话时重新核验。"
                 else -> "已选下次 Steam 会话临时使用 64，启动时将再次核验。"
             })
         }
@@ -82,14 +100,35 @@ internal object PicoProcessBudget {
 
     @Synchronized
     fun begin(context: Context, generation: Int, stillStarting: () -> Boolean) {
-        if (!supported || !status.value.armed || !stillStarting()) return
-        status.value = Status(message = "正在核验上限…")
+        if (!supported || !stillStarting() || session != null) return
+        val preferred = saved(context)
+        val mode = if (status.value.mode == PicoBudgetMode.NEXT) PicoBudgetMode.NEXT else preferred
+        if (pending(context)) {
+            restore(context)
+            if (pending(context)) {
+                status.value = status.value.copy(mode = preferred)
+                session = generation
+                return
+            }
+        }
+        if (mode == PicoBudgetMode.SYSTEM || !stillStarting()) return
+        if (!WirelessAdbFix.hasPairedLoopback(context)) {
+            status.value = Status(mode = preferred, message = "DD 未完成本机配对，本次沿用系统上限。")
+            return
+        }
+        val room = PicoHeadroom.read(context)
+        if (room == null || room.issue != null) {
+            status.value = Status(mode = preferred,
+                message = (room?.issue ?: "无法读取内存状态。") + "本次沿用系统上限。")
+            return
+        }
+        status.value = Status(mode = preferred, message = "正在核验上限…")
         runLocal(context) { limit ->
             check(!pending(context))
             val current = limit.apply(stillStarting)
             val ours = current.effective == 64 && pending(context)
-            if (ours) session = generation
-            Status(active = ours, reading = current, message = if (ours) "已核验 64，退出 Steam 会话时恢复原值。"
+            Status(mode = preferred, active = ours, reading = current, message = if (ours)
+                "已核验 64，退出 Steam 会话时恢复原值。"
                 else "没有应用临时上限，沿用系统设置。")
         }
         if (pending(context)) session = generation
@@ -102,16 +141,29 @@ internal object PicoProcessBudget {
         if (pending(context)) restore(context)
     }
 
+    fun recoverOnStartup(context: Context) {
+        if (supported && pending(context)) {
+            Thread({ recoverIfIdle(context.applicationContext) }, "pico-limit-recovery").start()
+        }
+    }
+
     @Synchronized
     fun recoverIfIdle(context: Context) {
-        if (supported && idle() && session == null && pending(context)) restore(context)
+        if (!supported || !idle() || session != null) return
+        if (status.value.mode != PicoBudgetMode.NEXT) status.value = status.value.copy(mode = saved(context))
+        if (pending(context)) restore(context)
+    }
+
+    @Synchronized
+    fun retryRecovery(context: Context, port: Int?) {
+        if (supported && idle() && session == null && pending(context)) restore(context, port)
     }
 
     private fun restore(context: Context, port: Int? = null) {
         runLocal(context, port) { limit ->
             val original = journal(context).readFully().decodeToString()
             val actual = limit.restore(original)
-            Status(pending = pending(context), reading = actual, message = when {
+            Status(mode = saved(context), pending = pending(context), reading = actual, message = when {
                 pending(context) -> "仍待恢复，请检查无线调试连接。"
                 actual.override == original && actual.effective == 32 -> "已核验，原上限 32 已恢复。"
                 else -> "系统值已由其他操作更改，DD 已保留新值。"

@@ -88,7 +88,7 @@ class Controller:
             raise Refused("预约、连接或设备操作未获确认，未继续。")
         return data
 
-    def claim(self):
+    def claim(self, purpose="PICO Steam session"):
         target = self.env.get("ADB_SERIAL") or self.env.get("ANDROID_SERIAL")
         require(target or not self.env.get("DD_LEASE"), "复用预约时必须同时指定 ADB_SERIAL。")
         groups = self.invoke("devices").get("devices", [])
@@ -105,7 +105,7 @@ class Controller:
         self.env["ADB_SERIAL"] = target or g["serial"]
         if not self.env.get("DD_LEASE"):
             require(status == "available", "设备忙或已有预约，本次不接管。")
-            claim = self.invoke("reserve", "--agent", "DroidDeck", "--purpose", "PICO Steam session")
+            claim = self.invoke("reserve", "--agent", "DroidDeck", "--purpose", purpose)
             require(claim.get("deviceSerial") == self.env["ADB_SERIAL"] and claim.get("lease"))
             self.env["DD_LEASE"] = claim["lease"]
             self.owned = True

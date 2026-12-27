@@ -108,8 +108,9 @@ object PhantomProcessLimit {
 
     fun hasDeveloperToggle(sdk: Int = Build.VERSION.SDK_INT): Boolean = sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
 
-    fun blocksSteam(status: PhantomProcessStatus): Boolean =
-        status != PhantomProcessStatus.NOT_APPLICABLE && status != PhantomProcessStatus.DISABLED &&
+    fun blocksSteam(status: PhantomProcessStatus, model: String? = Build.MODEL): Boolean =
+        !model.equals("B3110", ignoreCase = true) &&
+            status != PhantomProcessStatus.NOT_APPLICABLE && status != PhantomProcessStatus.DISABLED &&
             status != PhantomProcessStatus.UNCOUNTED
 
     fun title(context: Context, status: PhantomProcessStatus): String = context.getString(when (status) {

@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhantomProcessLimitTest {
+    @Test fun spaceProPreservesMonitoringWithoutBlockingSteam() {
+        for (status in PhantomProcessStatus.entries) {
+            assertFalse(PhantomProcessLimit.blocksSteam(status, "B3110"))
+        }
+        assertTrue(PhantomProcessLimit.blocksSteam(PhantomProcessStatus.UNREADABLE, "Other"))
+        assertTrue(PhantomProcessLimit.blocksSteam(PhantomProcessStatus.ENABLED, null))
+    }
+
     @Test
     fun developerOptionsToggleAloneCountsAsOff() {
         assertEquals(PhantomProcessStatus.DISABLED, PhantomProcessLimit.status(null, "false"))

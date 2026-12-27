@@ -51,7 +51,7 @@ class PicoSpaceProInstallTest {
             PicoLinuxSlim.environment(app, steam, steamVr, game)
         val normal = listOf("DD_PICO_MANAGED_BUS=1")
         val lean = normal + listOf("DD_XWAYLAND_COUNT=1", "DD_PICO_NO_STEAM_VIDEO_CAPTURE=1",
-            "DD_PICO_NO_STEAM_PINYIN=1", "DD_LAUNCHER_CORES=0")
+            "DD_PICO_NO_STEAM_PINYIN=1", "DD_LAUNCHER_CORES=0", "DD_PICO_LEAN_VR=1")
         assertEquals(lean, launch(true))
         assertEquals(lean, launch(false, "250820"))
         assertEquals(lean, launch(false, "438100"))

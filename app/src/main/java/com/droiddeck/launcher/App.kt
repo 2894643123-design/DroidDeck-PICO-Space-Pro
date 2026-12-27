@@ -31,9 +31,11 @@ class App : Application() {
             process == packageName + UpscaleNpuPrepService.PROCESS_SUFFIX) return
         if (android.os.Build.VERSION.SDK_INT >= 28 &&
             com.droiddeck.launcher.runtime.GuestWorker.isWorkerProcess(this, process)) return
-        if (process == packageName && com.droiddeck.launcher.pico.PicoFeatures.headset())
+        if (process == packageName && com.droiddeck.launcher.pico.PicoFeatures.headset()) {
             runCatching { com.droiddeck.launcher.session.PicoGuestLease.reapOnColdStart(this) }
                 .onFailure { android.util.Log.w("PicoGuestLease", "cold-launch cleanup skipped", it) }
+            com.droiddeck.launcher.pico.PicoProcessBudget.recoverOnStartup(this)
+        }
         if (android.os.Build.VERSION.SDK_INT >= 28 && Application.getProcessName() == packageName)
             com.droiddeck.launcher.runtime.GuestWorkers.attach(this)
         com.droiddeck.launcher.runtime.NativeGuest.init(this)

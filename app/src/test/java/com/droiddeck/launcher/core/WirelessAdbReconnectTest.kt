@@ -9,6 +9,40 @@ class WirelessAdbReconnectTest {
     private val old = 35555
     private val current = 36666
 
+    @Test fun pairedPortsOnlyUseProvidedOrAdvertisedTlsPorts() {
+        assertEquals(listOf(current), WirelessAdbFix.pairedPorts(current, old, old) { error("discovery") }.toList())
+        assertEquals(listOf(current, old, 44321), WirelessAdbFix.pairedPorts(null, current, old) {
+            if (44321 in it) null else {
+                assertEquals(setOf(current, old), it)
+                44321
+            }
+        }.toList())
+        assertEquals(current, WirelessAdbFix.pairedPorts(null, null, current) { error("discovery") }.first())
+        assertEquals(listOf(old), WirelessAdbFix.pairedPorts(null, old, old) { old }.toList())
+        assertEquals(emptyList<Int>(), WirelessAdbFix.pairedPorts(null, 5555, 0) { 65536 }.toList())
+        check(runCatching { WirelessAdbFix.pairedPorts(5555, current, old) { null }.first() }.isFailure)
+    }
+
+    @Test fun localServiceNamesAcceptAndroidDnsFormattingOnly() {
+        val type = "_adb-tls-connect._tcp"
+        for (name in listOf(type, ".$type.", "$type.local.", "_ADB-TLS-CONNECT._TCP.")) {
+            check(WirelessAdbFix.serviceMatches(name, type))
+        }
+        for (name in listOf(null, "_adb-tls-pairing._tcp", "$type.external", "unrelated.$type")) {
+            check(!WirelessAdbFix.serviceMatches(name, type))
+        }
+    }
+
+    @Test fun staleAnnouncementsDoNotHideAnotherLocalTlsEndpoint() {
+        val advertised = listOf(old, current, 39000, 41000)
+        assertEquals(advertised, WirelessAdbFix.pairedPorts(null, null, old) { tried ->
+            advertised.firstOrNull { it !in tried }
+        }.toList())
+        var calls = 0
+        assertEquals(3, WirelessAdbFix.pairedPorts(null, null, null) { 42000 + calls++ }.count())
+        assertEquals(3, calls)
+    }
+
     @Test
     fun localPortRotationWithoutMdnsUsesPairedKeyFallback() {
         var scanned = false

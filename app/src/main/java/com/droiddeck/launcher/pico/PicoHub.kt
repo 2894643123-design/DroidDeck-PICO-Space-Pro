@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -32,6 +34,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,7 +45,6 @@ import androidx.compose.ui.unit.sp
 import com.droiddeck.launcher.BuildConfig
 import com.droiddeck.launcher.core.PhantomProcessLimit
 import com.droiddeck.launcher.core.PhantomProcessStatus
-import com.droiddeck.launcher.core.WirelessAdbFix
 import com.droiddeck.launcher.session.Onboarding
 import com.droiddeck.launcher.session.SessionPhase
 import com.droiddeck.launcher.session.SessionPrefs
@@ -82,6 +87,8 @@ internal fun PicoHub(host: PicoHubActivity, revision: Int, fromConfig: Boolean, 
                      receive: (Boolean?) -> Unit = {}) {
     var tab by rememberSaveable { mutableIntStateOf(if (fromConfig) 1 else 0) }
     var facts by remember { mutableStateOf(DeviceFacts()) }
+    var budgetDialog by remember { mutableStateOf<PicoBudgetMode?>(null) }
+    val openBudget: (PicoBudgetMode) -> Unit = { budgetDialog = it }
     var checked by remember { mutableStateOf(false) }
     val install by PicoPackages.progress.collectAsState()
     val other by Onboarding.active.collectAsState()
@@ -101,6 +108,9 @@ internal fun PicoHub(host: PicoHubActivity, revision: Int, fromConfig: Boolean, 
     BackHandler(enabled = tab != 0 && !fromConfig) { tab = 0 }
     MaterialTheme(colorScheme = darkColorScheme(primary = Sea,onPrimary = Night,background = Night,
         surface = Panel,onSurface = Ice,onBackground = Ice,outline = StrokeColor)) {
+        budgetDialog?.let { mode ->
+            ProcessBudgetDialog(host, revision, mode, facts.localPairing) { budgetDialog = null }
+        }
         if (sharedCount > 0) AlertDialog(onDismissRequest = { receive(null) },
             title = { Text("导入分享的文件") },
             text = {
@@ -161,8 +171,8 @@ internal fun PicoHub(host: PicoHubActivity, revision: Int, fromConfig: Boolean, 
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 17.dp),
                         verticalArrangement = Arrangement.spacedBy(15.dp)) {
                         when (tab) {
-                            0 -> StartPage(host,facts,wide,checked && !installing && !facts.stopping) { tab = it }
-                            1 -> InstallPage(host,facts,install,other,wide,checked && !installing && !facts.running && !facts.stopping,revision)
+                            0 -> StartPage(host,facts,wide,checked && !installing && !facts.stopping,revision,openBudget) { tab = it }
+                            1 -> InstallPage(host,facts,install,other,wide,checked && !installing && !facts.running && !facts.stopping,revision,openBudget)
                             2 -> SpacePage(host,wide,!installing && !facts.running && !facts.stopping,revision)
                             3 -> NetworkPage(host,wide,revision)
                         }
@@ -246,7 +256,8 @@ private fun Components(f: DeviceFacts) {
 }
 
 @Composable
-private fun StartPage(host: PicoHubActivity, f: DeviceFacts, wide: Boolean, enabled: Boolean, go: (Int) -> Unit) {
+private fun StartPage(host: PicoHubActivity, f: DeviceFacts, wide: Boolean, enabled: Boolean, revision: Int,
+                      openBudget: (PicoBudgetMode) -> Unit, go: (Int) -> Unit) {
     val ready = f.ready && f.steam
     var endSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     if (f.stopping || f.running) Group("游戏会话", Icons.Rounded.PowerSettingsNew) {
@@ -310,7 +321,16 @@ private fun StartPage(host: PicoHubActivity, f: DeviceFacts, wide: Boolean, enab
             }
         }
     }
-    ChildProcessCard(host, f)
+    if (PicoFeatures.spacePro() && PicoProcessBudget.supported) {
+        Group("运行状态与子进程", Icons.Rounded.Speed) {
+            f.headroom?.let {
+                Note(it.description, if (it.issue == null) Sea else Hint)
+                it.issue?.let { warning -> Note(warning, Hint) }
+            }
+            ProcessBudgetControls(host, enabled && !f.running && !f.stopping, revision, f.localPairing, openBudget, compact = true)
+            TextButton(onClick = host::refreshFacts) { Text("重新检查") }
+        }
+    } else ChildProcessCard(host, f)
     Group("头显麦克风", Icons.Rounded.Mic) {
         val granted = PicoFeatures.granted(host, android.Manifest.permission.RECORD_AUDIO)
         val micEnabled = SessionPrefs.micEnabled(host)
@@ -404,135 +424,245 @@ private fun ChildProcessCard(host: PicoHubActivity, f: DeviceFacts) {
         if (PicoProcessBudget.supported) {
             val budget by PicoProcessBudget.status.collectAsState()
             if (budget.message.isNotBlank()) Note(budget.message, if (budget.pending) Hint else Sea)
-            if (PicoFeatures.spacePro() && action == PicoChildProcessAction.NONE && !f.running && !f.stopping && !budget.pending && !budget.armed) {
-                Note(if (PicoLinuxSlim.leanVrEnabled(host)) "SteamVR 精简启动已开启。可直接启动，无需电脑或无线调试。"
-                    else "可在「组件安装 → 子进程与稳定性」开启 SteamVR 精简启动。")
-            }
         }
         TextButton(onClick = host::refreshFacts) { Text("重新检查") }
     }
 }
 
 @Composable
-private fun ProcessBudgetControls(host: PicoHubActivity, allowed: Boolean, revision: Int) {
+private fun ProcessBudgetControls(host: PicoHubActivity, allowed: Boolean, revision: Int, paired: Boolean,
+                                  openBudget: (PicoBudgetMode) -> Unit, compact: Boolean = false) {
     val state by PicoProcessBudget.status.collectAsState()
-    var advanced by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var dialog by remember { mutableStateOf(false) }
+    val appContext = host.applicationContext
     var busy by remember { mutableStateOf(false) }
     val title = when {
         state.pending -> "待恢复原值"
         state.active -> "本次已核验 64"
-        state.armed -> "下次 Steam 临时 64"
+        state.mode == PicoBudgetMode.NEXT -> "下次 Steam 临时 64"
+        state.mode == PicoBudgetMode.AUTO && !paired -> "自动 64 · 尚未配对"
+        state.mode == PicoBudgetMode.AUTO && state.connectionIssue -> "自动 64 · 待连接"
+        state.mode == PicoBudgetMode.AUTO -> "自动 64 · 启动时核验"
         else -> "沿用系统设置"
     }
-    if (PicoFeatures.spacePro()) {
+    if (PicoFeatures.spacePro() && !compact) {
         SwitchRow("SteamVR 精简启动",
-            "从 DD 直接启动 SteamVR 或 VRChat 时使用单个 Xwayland，暂停 Steam 视频采集、内置拼音和额外启动器调度。保留游戏声音和语音。普通窗口和双手柄大屏不受此开关影响。",
+            "保留菜单、游戏声音和语音。暂停 Steam 视频采集、内置拼音和额外启动器调度，只用一个 Xwayland。完整退出 Steam 后再启动生效。",
             remember(host, revision) { PicoLinuxSlim.leanVrEnabled(host) }, enabled = allowed && !busy) { host.chooseSetting(PicoLinuxSlim.LEAN_VR, it) }
-        Note("为系统默认的 32 个子进程上限减少后台占用。无需电脑、Root 或无线调试。退出整个 Steam 会话后再启动生效。")
     }
-    StateLine("子进程上限", title, !state.pending)
-    if (state.message.isNotBlank()) Note(state.message, if (state.pending) Hint else Dim)
-    if (!state.active && state.reading != null) Note("上次读取的系统上限为 " + state.reading!!.effective)
-    if (!allowed || busy) {
+    StateLine("子进程上限", title, !state.pending && !state.connectionIssue && (state.mode != PicoBudgetMode.AUTO || paired))
+    if (state.message.isNotBlank()) Note(state.message, if (state.pending || state.connectionIssue) Hint else Dim)
+    if (!compact && !state.active && state.reading != null) Note("上次读取的系统上限为 " + state.reading!!.effective)
+    if (!allowed || busy || state.active) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
-    if (PicoFeatures.spacePro() && !state.pending && !state.active && !state.armed) {
-        TextButton(onClick = { advanced = !advanced }) {
-            Text(if (advanced) "收起高级诊断" else "高级诊断 · 临时调整上限")
-        }
-        if (!advanced) return
-        Note("无线调试无法打开时，请保留系统原值。临时调整会影响头显上的所有应用。", Hint)
-    }
     if (state.pending) {
-        Launch("连接并恢复原值", Icons.Rounded.Undo, main = true, modifier = Modifier.fillMaxWidth()) { dialog = true }
+        Launch("连接并恢复原值", Icons.Rounded.Undo, main = true, modifier = Modifier.fillMaxWidth()) { openBudget(state.mode) }
     } else {
-        Choices("仅影响下一次从 DD 启动的 Steam 会话", listOf(0 to "系统原值", 1 to "临时 64"),
-            if (state.armed) 1 else 0) { choice ->
-            if (choice == 1) dialog = true
-            else if (state.armed) scope.launch {
+        val options = buildList {
+            if (PicoFeatures.spacePro()) add(PicoBudgetMode.AUTO.ordinal to "自动 64")
+            add(PicoBudgetMode.SYSTEM.ordinal to "系统原值")
+            add(PicoBudgetMode.NEXT.ordinal to "仅下次 64")
+        }
+        Choices("保持 Android 进程监控，结束 Steam 会话时恢复原值", options, state.mode.ordinal) { choice ->
+            val requested = PicoBudgetMode.entries[choice]
+            if (requested != PicoBudgetMode.SYSTEM) openBudget(requested)
+            else scope.launch {
                 busy = true
-                try { withContext(Dispatchers.IO) { PicoProcessBudget.select(host, false) } }
+                try { withContext(Dispatchers.IO) { PicoProcessBudget.select(appContext, PicoBudgetMode.SYSTEM) } }
+                catch (_: Exception) { host.notifyUser("未能保存上限偏好，请重试。") }
                 finally { busy = false }
             }
         }
+        if (state.mode == PicoBudgetMode.AUTO) {
+            Note(if (paired) "每次启动 Steam 时核验。连接失败、内存不足或严重发热时保留系统值。"
+                else "无线调试打开后，还需在 DD 内配对一次。未配对时照常启动，沿用系统值。")
+            TextButton(onClick = { openBudget(PicoBudgetMode.AUTO) }) {
+                Text(if (paired) "检查配对与端口" else "配对这台头显")
+            }
+        }
     }
-    if (!dialog) return
-    val restoring = remember { state.pending }
+}
+
+@Composable
+private fun ProcessBudgetDialog(host: PicoHubActivity, revision: Int, requested: PicoBudgetMode,
+                                paired: Boolean, dismiss: () -> Unit) {
+    val app = host.applicationContext
+    val scope = rememberCoroutineScope()
+    val restoring = remember { PicoProcessBudget.status.value.pending }
+    var hasPairing by remember { mutableStateOf(paired) }
+    var pair by remember { mutableStateOf(!paired) }
     var connect by remember { mutableStateOf("") }
     var pairing by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
-    var pair by remember { mutableStateOf(false) }
     var desktop by remember { mutableStateOf(false) }
-    val port = connect.toIntOrNull()?.takeIf { it in 1..65535 }
-    val pairPort = pairing.toIntOrNull()?.takeIf { it in 1..65535 }
+    var radio by remember { mutableStateOf<PicoWirelessSetup.State?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var consent by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    var refresh by remember { mutableIntStateOf(0) }
+    val port = PicoWirelessSetup.validPort(connect)
+    val pairPort = PicoWirelessSetup.validPort(pairing)
+    val spacePro = PicoFeatures.spacePro()
+    val valid = PicoWirelessSetup.validEntry(connect, pairing, code, pair, hasPairing)
+    val scroll = rememberScrollState()
+    LaunchedEffect(notice) { if (notice.isNotBlank()) scroll.scrollTo(0) }
     fun validInput(s: String, length: Int) = s.length <= length && s.all { it in '0'..'9' }
+    fun verify() {
+        if (busy || !valid) return
+        val secret = code
+        val needsPairing = pair
+        code = ""
+        busy = true
+        consent = false
+        notice = ""
+        scope.launch {
+            try {
+                if (SessionState.running || SessionState.phase == SessionPhase.STOPPING ||
+                    PicoPackages.progress.value.running || Onboarding.active.value.isNotEmpty()) {
+                    notice = "请在安装和 Steam 会话都结束后重试。"
+                    return@launch
+                }
+                if (needsPairing) {
+                    val saved = withContext(Dispatchers.IO) { PicoWirelessSetup.pair(app, port, pairPort, secret) }
+                    if (!saved) {
+                        notice = "未找到本机配对端口。请保持配对窗口打开，填写弹窗里的端口和六位码。"
+                        return@launch
+                    }
+                    hasPairing = true
+                    pair = false
+                    pairing = ""
+                }
+                val result = withContext(Dispatchers.IO) {
+                    if (restoring) PicoProcessBudget.retryRecovery(app, port)
+                    else PicoProcessBudget.select(app, requested, port)
+                    PicoProcessBudget.status.value
+                }
+                if (result.connectionIssue || result.pending || (!restoring && result.reading == null)) {
+                    notice = if (result.connectionIssue && hasPairing)
+                        "配对记录已保存。请填无线调试主页的连接端口，再点核验，无需再输配对码。若已在系统中取消配对，请重新配对。"
+                    else result.message.ifBlank { "本次未能核验，请稍后重试。" }
+                } else dismiss()
+            } catch (_: Exception) {
+                notice = if (needsPairing && pair) "配对未完成。请检查配对端口与六位码，其他设备的配对会保留。"
+                    else "未能核验连接，请检查无线调试主页的端口。"
+            } finally {
+                busy = false
+                host.refreshFacts()
+            }
+        }
+    }
     AlertDialog(
-        onDismissRequest = { dialog = false },
+        onDismissRequest = { if (!busy) dismiss() },
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         containerColor = Panel, titleContentColor = Ice,
-        title = { Text(if (restoring) "恢复原来的子进程上限" else "下次临时使用 64") },
+        title = { Text(when {
+            restoring -> "恢复原来的子进程上限"
+            requested == PicoBudgetMode.AUTO -> "本机配对与自动 64"
+            else -> "下次临时使用 64"
+        }) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Note("需要本机已授权的无线调试或 USB 电脑。只调整系统上限，保留进程监控。")
-                Note("会影响头显上的所有应用，可能增加内存占用和耗电。退出 Steam 后自动尝试恢复。断连或异常退出后请回到此页确认。", Hint)
+            val focused = LocalWindowInfo.current.isWindowFocused
+            LaunchedEffect(revision, spacePro, focused, refresh) {
+                if (spacePro && !busy && focused) {
+                    consent = false
+                    radio = withContext(Dispatchers.IO) { PicoWirelessSetup.read(app) }
+                }
+            }
+            Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (notice.isNotBlank()) Note(notice, Hint)
                 if (desktop) {
-                    Note("电脑连接头显，在已配置 DroidDeck 控制工具的源码目录执行下方命令。按电脑提示启动游戏，保持 USB 连接和终端开启。", Ice)
+                    Note("用已授权的 USB 电脑，在已配置 DroidDeck 控制工具的源码目录执行以下命令。启动游戏后保持 USB 连接和终端开启。", Ice)
                     androidx.compose.foundation.text.selection.SelectionContainer {
                         Note("python tools/pico/process_budget.py next-session", Sea)
                     }
-                    Note("USB 工具独立核验和恢复，只能恢复由这台电脑保存的原值。本机配对改动请用本机配对恢复。")
+                    Note("USB 工具只能恢复这台电脑保存的原值。DD 本机配对的改动请用 DD 恢复。")
                 } else {
-                    Note("只连接这台头显。已配对时可以留空连接端口，若端口变化请填写无线调试主页的端口。")
+                    if (spacePro) {
+                        StateLine("头显无线调试", radio?.title ?: "检查中…", radio == PicoWirelessSetup.State.ON)
+                        when (radio) {
+                            PicoWirelessSetup.State.OFF -> {
+                                if (consent) {
+                                    Note("已授权的调试设备可通过当前 Wi-Fi 连接。只在自己的可信网络上开启。", Hint)
+                                    Launch("确认网络可信并开启", Icons.Rounded.Wifi, main = true, enabled = !busy) {
+                                        consent = false
+                                        busy = true
+                                        notice = ""
+                                        scope.launch {
+                                            try {
+                                                radio = withContext(Dispatchers.IO) { PicoWirelessSetup.enableAfterConfirmation(app) }
+                                                if (radio != PicoWirelessSetup.State.ON)
+                                                    notice = "系统未保持开启，请检查 Wi-Fi 授权。"
+                                            } finally { busy = false }
+                                        }
+                                    }
+                                } else Launch("开启无线调试", Icons.Rounded.Wifi, enabled = !busy) { consent = true }
+                            }
+                            PicoWirelessSetup.State.NO_DEVELOPER -> Note("请先在头显里打开开发者选项。", Hint)
+                            PicoWirelessSetup.State.NO_WIFI -> Note("请先连接可信 Wi-Fi。", Hint)
+                            PicoWirelessSetup.State.NO_PERMISSION -> {
+                                Note("请在开发者选项里开启。已授权独立开关时也可用它开启。")
+                                TextButton(enabled = !busy, onClick = host::openWirelessSwitch) { Text("使用独立开关") }
+                            }
+                            else -> Unit
+                        }
+                    }
+                    if (pair) Note("点「无线调试」文字，记下主页连接端口。再点「使用配对码配对设备」，保持弹窗打开，回到 DD 输入六位码。")
+                    else Note("使用本机保存的配对。连接端口在无线调试主页的 IP 地址末尾，重开无线调试后可能变化。")
+                    Row {
+                        TextButton(enabled = !busy, onClick = { host.openChildDeveloperSettings(wireless = true) }) { Text("打开开发者选项") }
+                        if (spacePro) TextButton(enabled = !busy, onClick = { notice = ""; refresh++ }) { Text("刷新状态") }
+                    }
                     OutlinedTextField(connect, { if (validInput(it,5)) connect = it },
-                        label = { Text("连接端口") }, singleLine = true)
-                    TextButton(onClick = { pair = !pair; pairing = ""; code = "" }) {
-                        Text(if (pair) "使用已有配对" else "首次配对或重新配对")
+                        modifier = Modifier.fillMaxWidth().testTag("pico-adb-connect"), enabled = !busy,
+                        label = { Text("连接端口（可自动查找）") }, singleLine = true,
+                        isError = connect.isNotBlank() && port == null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    if (spacePro && radio == PicoWirelessSetup.State.ON && connect.isBlank()) {
+                        TextButton(enabled = !busy, onClick = {
+                            busy = true
+                            notice = ""
+                            scope.launch {
+                                try {
+                                    val found = withContext(Dispatchers.IO) { PicoWirelessSetup.findConnectionPort(app) }
+                                    if (found == null) notice = "系统未公布连接端口，请填写无线调试主页的端口。"
+                                    else connect = found.toString()
+                                } finally { busy = false }
+                            }
+                        }) { Text("查找本机连接端口") }
                     }
                     if (pair) {
-                        Note("在本机无线调试中选择使用配对码配对。连接端口和配对端口通常不同。配对码仅用于此次本机配对。")
                         OutlinedTextField(pairing, { if (validInput(it,5)) pairing = it },
-                            label = { Text("配对端口") }, singleLine = true)
+                            label = { Text("配对端口（可自动查找）") }, singleLine = true,
+                            isError = pairing.isNotEmpty() && (pairPort == null || pairPort == port),
+                            modifier = Modifier.fillMaxWidth(), enabled = !busy,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                        if (port != null && pairPort == port) Note("两个端口不同，配对端口在配对弹窗里。", Hint)
                         OutlinedTextField(code, { if (validInput(it,6)) code = it }, label = { Text("六位配对码") },
-                            singleLine = true, visualTransformation = PasswordVisualTransformation())
+                            modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                        Note("两个端口可先留空。配对码只在本机使用。")
                     }
-                    TextButton(onClick = { host.openChildDeveloperSettings(wireless = true) }) { Text("打开开发者选项") }
+                    if (hasPairing) TextButton(enabled = !busy, onClick = {
+                        pair = !pair; pairing = ""; code = ""; notice = ""
+                    }) { Text(if (pair) "使用已有配对" else "重新配对") }
                 }
-                if (!restoring) TextButton(onClick = { desktop = !desktop; code = ""; pairing = ""; pair = false }) {
-                    Text(if (desktop) "改用本机配对" else "用 USB 电脑临时调整")
-                }
+                Note("临时上限影响整台头显，可能增加内存占用和耗电。保持进程监控，退出 Steam 后恢复。断连或异常退出后请回来确认。", Hint)
+                if (!restoring && requested == PicoBudgetMode.NEXT) TextButton(enabled = !busy, onClick = {
+                    desktop = !desktop; code = ""; pairing = ""; pair = !hasPairing; notice = ""; consent = false
+                }) { Text(if (desktop) "改用本机配对" else "用 USB 电脑临时调整") }
             }
         },
         confirmButton = {
-            if (desktop) TextButton(onClick = { dialog = false }) { Text("知道了") }
-            else TextButton(enabled = (connect.isBlank() || port != null) && (!pair ||
-                pairPort != null && port != null && pairPort != port && code.length == 6),
-                onClick = {
-                    val secret = code
-                    val needsPairing = pair
-                    code = ""
-                    dialog = false
-                    busy = true
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                if (needsPairing) {
-                                    val app = host.applicationContext
-                                    check(!SessionState.running && SessionState.phase != SessionPhase.STOPPING)
-                                    val existing = WirelessAdbFix.savedConnectionAddress(app)
-                                    check(existing == null || existing.startsWith(WirelessAdbFix.LOOPBACK + ":"))
-                                    WirelessAdbFix.pair(app, WirelessAdbFix.LOOPBACK, checkNotNull(pairPort), secret)
-                                }
-                                PicoProcessBudget.select(host, !restoring, port)
-                            }
-                        } catch (_: Exception) {
-                            host.notifyUser("本机配对未完成，请检查端口和配对码。已有其他设备的配对会保留。")
-                        } finally { busy = false }
-                    }
-                }) { Text(if (restoring) "恢复并核验" else "核验并选择") }
+            if (desktop) TextButton(onClick = dismiss) { Text("知道了") }
+            else TextButton(enabled = !busy && valid, onClick = ::verify) {
+                Text(if (restoring) "恢复并核验" else if (pair) "本机配对并核验" else "核验并选择")
+            }
         },
-        dismissButton = { TextButton(onClick = { dialog = false }) { Text("取消") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = dismiss) { Text("取消") } },
     )
 }
 
@@ -554,7 +684,8 @@ private fun CommandDiagnosticsCard(host: PicoHubActivity, enabled: Boolean) {
 
 @Composable
 private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.Progress,
-                        jobs: Map<Onboarding.Step,Onboarding.Progress>, wide: Boolean, allowed: Boolean, revision: Int) {
+                        jobs: Map<Onboarding.Step,Onboarding.Progress>, wide: Boolean, allowed: Boolean, revision: Int,
+                        openBudget: (PicoBudgetMode) -> Unit) {
     val failures by Onboarding.failed.collectAsState()
     val step = jobs.values.firstOrNull()
     if (p.stage.isNotEmpty() || step != null || failures[Onboarding.Step.STEAM] != null || f.running) {
@@ -634,7 +765,7 @@ private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.P
             Note("手动导入的 Proton 版本单独保留。Steam 客户端和游戏由 Valve 管理，联网时仍可能要求升级。")
         }
         if (PicoProcessBudget.supported) Group("子进程与稳定性", Icons.Rounded.Tune) {
-            ProcessBudgetControls(host, allowed, revision)
+            ProcessBudgetControls(host, allowed, revision, f.localPairing, openBudget)
         }
     })
 }

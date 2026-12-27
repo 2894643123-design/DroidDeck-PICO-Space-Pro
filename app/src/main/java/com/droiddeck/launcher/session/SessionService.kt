@@ -533,12 +533,23 @@ class SessionService : Service() {
             resolvedGameId?.let { watchGameExit(it, gen, ++gameExitWatchToken) }
         }
         acquireLocks()
-        Thread({
+        sessionThread(gen, "session-start") {
             if (!com.droiddeck.launcher.pico.PicoFeatures.headset()) OrphanReaper.reap("session starting")
             ProtonExtras.awaitReplacement(120_000)
             runSession(gen, launchSteamUrl, frontendSteamGame)
-        }, "session-start").start()
+        }
         return START_NOT_STICKY
+    }
+
+    private fun sessionThread(gen: Int, name: String, work: () -> Unit) {
+        Thread({
+            try {
+                work()
+            } catch (failure: Exception) {
+                if (PicoFeatures.headset()) com.droiddeck.launcher.pico.PicoProcessBudget.end(this, gen)
+                throw failure
+            }
+        }, name).start()
     }
 
     private fun collectSessionArtifacts(dir: File, steamArch: String?) {
@@ -2989,7 +3000,7 @@ class SessionService : Service() {
         }
         val finishAfterTeardown: () -> Unit = {
             if (prootPid > 1 || auxiliary.isNotEmpty()) {
-                Thread({
+                sessionThread(stoppedGen, "session-teardown") {
                     if (prootPid > 1 && steamClientMayRun) askSteamToExit(prootPid)
                     com.droiddeck.launcher.stores.gog.GogComet.end(stoppedSession)
                     auxiliary.forEach { (pid, started) -> teardown(pid, started) }
@@ -3000,17 +3011,17 @@ class SessionService : Service() {
                     pruneSystemVulkanRuntime()
                     finishSessionStop(status, stoppedGen, collectEnded)
                     if (launcherEnded) importLauncherGames()
-                }, "session-teardown").start()
+                }
             } else {
                 Thread({ pruneSystemVulkanRuntime() }, "system-vulkan-prune").start()
-                Thread({
+                sessionThread(stoppedGen, "gog-session-stop") {
                     com.droiddeck.launcher.runtime.GuestWorkers.stopGuests(workers)
                     stopLast.forEach(::stopPart)  // after the guest's programs in workers (see above)
                     com.droiddeck.launcher.stores.gog.GogComet.end(stoppedSession)
                     if (com.droiddeck.launcher.pico.PicoFeatures.headset()) sweepEndedGuests()
                     finishSessionStop(status, stoppedGen, collectEnded)
                     if (launcherEnded) importLauncherGames()
-                }, "gog-session-stop").start()
+                }
             }
         }
         if (prootPid > 1) acquireLocks()

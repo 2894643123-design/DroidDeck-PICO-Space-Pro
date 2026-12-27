@@ -60,6 +60,7 @@ internal class SteamVrDeviceLossLog(private val file: File) {
 internal object SteamVrRecoveryPolicy {
     const val COOLDOWN_MS = 10 * 60 * 1000L
     const val STOP_MS = 15_000L
+    const val LIMIT_RESTORE_MS = 15_000L
     const val LOGS_MS = 30_000L
     private const val POLL_MS = 250L
 
@@ -68,16 +69,25 @@ internal object SteamVrRecoveryPolicy {
     fun canRestartAutomatically(lastAttempt: Long, now: Long): Boolean =
         lastAttempt == 0L || (now >= lastAttempt && now - lastAttempt >= COOLDOWN_MS)
 
-    fun awaitShutdown(session: () -> JSONObject?, now: () -> Long, sleep: (Long) -> Unit): Shutdown {
-        fun await(ms: Long, done: (JSONObject) -> Boolean): Boolean {
-            val deadline = now() + ms
+    fun awaitShutdown(
+        session: () -> JSONObject?, now: () -> Long, sleep: (Long) -> Unit,
+        limitRestorePending: () -> Boolean = { false },
+    ): Shutdown {
+        fun await(ms: Long, allowRestore: Boolean = false, done: (JSONObject) -> Boolean): Boolean {
+            var deadline = now() + ms
+            var mayExtend = allowRestore
             while (true) {
-                if (session()?.let(done) == true) return true
-                if (now() >= deadline) return false
+                val state = session()
+                if (state?.let(done) == true) return true
+                if (now() >= deadline) {
+                    if (!mayExtend || state?.optString("phase") != "STOPPING" || !limitRestorePending()) return false
+                    mayExtend = false
+                    deadline += LIMIT_RESTORE_MS
+                }
                 sleep(POLL_MS)
             }
         }
-        if (!await(STOP_MS) { it.optString("phase") in setOf("IDLE", "FAILED") }) return Shutdown.STUCK
+        if (!await(STOP_MS, allowRestore = true) { it.optString("phase") in setOf("IDLE", "FAILED") }) return Shutdown.STUCK
         return if (await(LOGS_MS) { !it.optBoolean("artifactsAvailable") || it.optBoolean("artifactsComplete") }) Shutdown.COMPLETE
             else Shutdown.LOGS_PENDING
     }

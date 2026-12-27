@@ -180,6 +180,16 @@ class WirelessAdbPairingService : Service() {
                 }
                 return@Thread
             }
+            if (com.droiddeck.launcher.pico.PicoFeatures.spacePro()) {
+                main.post {
+                    working = false
+                    if (owner == session) {
+                        stopDiscovery()
+                        finish(Stage.Done)
+                    }
+                }
+                return@Thread
+            }
             main.post {
                 if (owner != session) return@post
                 stopDiscovery()
@@ -330,11 +340,15 @@ class WirelessAdbPairingService : Service() {
                 .setProgress(0, 0, true)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-            Stage.Done -> builder
-                .setContentTitle(getString(R.string.adbpair_title_done))
-                .setContentText(getString(R.string.adbpair_done_text))
-                .setStyle(Notification.BigTextStyle().bigText(getString(R.string.adbpair_done_text)))
-                .setAutoCancel(true)
+            Stage.Done -> {
+                val detail = if (com.droiddeck.launcher.pico.PicoFeatures.spacePro())
+                    "已保存配对。请在 DD 首页核验连接，保持无线调试开启直至退出 Steam。"
+                else getString(R.string.adbpair_done_text)
+                builder.setContentTitle(getString(R.string.adbpair_title_done))
+                    .setContentText(detail)
+                    .setStyle(Notification.BigTextStyle().bigText(detail))
+                    .setAutoCancel(true)
+            }
             is Stage.Failed -> builder
                 .setContentTitle(getString(R.string.adbpair_title_failed))
                 .setContentText(stage.error)

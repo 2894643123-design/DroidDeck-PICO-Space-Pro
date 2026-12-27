@@ -43,6 +43,15 @@ exec() { printf '%s|%s' "$1" "${DD_HANDOFF-unset}"; exit 0; }
         self.assertEqual("inherited", self.early(prefix + "DBUS_SESSION_BUS_ADDRESS=existing"))
         self.assertEqual("inherited", self.early(prefix + "mode=desktop"))
 
+    def test_lean_vr_hands_off_only_the_text_bridge(self):
+        prefix = "DD_PICO_MANAGED_BUS=1 DD_SPAWN=test "
+        normal = self.early(prefix)
+        self.assertNotIn("droiddeck-text-input", normal)
+        lean = prefix + "DD_PICO_LEAN_VR=1 "
+        self.assertEqual(normal + ":droiddeck-text-input", self.early(lean))
+        self.assertEqual("dbus-run-session|unset", self.early(lean + "DD_SPAWN_DAEMONS=0"))
+        self.assertEqual("dbus-run-session|custom", self.early(lean + "DD_HANDOFF=custom"))
+
     def test_session_status(self):
         source = SESSION.read_text(encoding="utf-8")
         start = source.index("run_gamescope() {")
