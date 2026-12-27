@@ -20,6 +20,7 @@ inline bool matches(uint32_t scene, uint32_t focus, uint32_t lastRenderer,
 struct Signal {
     uint64_t frames{};
     uint64_t monotonicNs{};
+    bool advanced{};
 
     int encode(char (&out)[MaxBytes]) const {
         const int n = std::snprintf(out, sizeof(out),
@@ -40,6 +41,7 @@ class Window {
     uint32_t owner_{};
     Frame last_{};
     uint64_t checked_{};
+    uint64_t presentedNs_{};
     uint64_t frames_{};
 
     static bool newer(const Frame &frame, const Frame &previous) {
@@ -72,6 +74,7 @@ public:
             return {0, endNs};
         }
         checked_ = endNs;
+        if (frames_ && endNs - presentedNs_ >= MaxAgeNs) frames_ = 0;
         uint64_t added = 0;
         // The newest compositor frame may still be in flight.
         for (unsigned i = 0; i + 1 < n; ++i) {
@@ -79,8 +82,12 @@ public:
             last_ = frames[i];
             if (last_.presented) ++added;
         }
-        frames_ = added ? frames_ + added : 0;
-        return {frames_, endNs};
+        // Polling more often than the game presents must not renew an old frame's lifetime.
+        if (added) {
+            frames_ += added;
+            presentedNs_ = endNs;
+        }
+        return {frames_, frames_ ? presentedNs_ : endNs, added != 0};
     }
 };
 

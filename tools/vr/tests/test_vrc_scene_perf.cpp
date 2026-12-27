@@ -23,6 +23,7 @@ struct Fixture {
         c.m_nNumFramePresents = 982;
         c.m_nNumReprojectedFrames = 480;
         c.m_flSumApplicationCPUTimeMS = 2400;
+        c.m_flSumApplicationGPUTimeMS = 4500;
         for (unsigned i = 0; i < 5; ++i) {
             rows[i].m_nFrameIndex = first + i;
             rows[i].m_flSystemTimeInSeconds = 10.0 + i / 16.0;
@@ -59,6 +60,7 @@ struct Fixture {
             c.m_nNumFramePresents += 6;
             c.m_nNumReprojectedFrames += 3;
             c.m_flSumApplicationCPUTimeMS += 16.5;
+            c.m_flSumApplicationGPUTimeMS += 29.5;
         }
     }
 
@@ -84,7 +86,9 @@ static void positive() {
         "\"motionFrames\":8,\"dropped\":4,\"sceneGpuMs\":4.000,\"gpuSamples\":8,"
         "\"appCpuMs\":4.125,\"cpuSamples\":16,\"runElapsedNs\":1000000000,\"runSamples\":16,"
         "\"runSubmits\":16,\"runSceneGpuMs\":4.000,\"runGpuSamples\":8,"
-        "\"runAppCpuMs\":4.125,\"runCpuSamples\":16}\n";
+        "\"runAppCpuMs\":4.125,\"runCpuSamples\":16,\"runShown\":12,"
+        "\"appGpuMs\":7.375,\"appGpuSamples\":16,\"runAppGpuMs\":7.375,\"runAppGpuSamples\":16,"
+        "\"timeouts\":0,\"timeoutPresents\":0,\"runTimeouts\":0,\"runTimeoutPresents\":0}\n";
     CHECK(std::strcmp(expected, f.perf.data()) == 0);
     CHECK(f.perf.size() == static_cast<int>(std::strlen(expected)));
     CHECK(f.perf.size() < static_cast<int>(MaxPerfBytes));
@@ -95,6 +99,7 @@ static void positive() {
     CHECK(f.contains("\"sceneGpuMs\":10.000,\"gpuSamples\":4"));
     CHECK(f.contains("\"runSceneGpuMs\":6.000,\"runGpuSamples\":12"));
     CHECK(f.contains("\"runAppCpuMs\":4.125,\"runCpuSamples\":32"));
+    CHECK(f.contains("\"runShown\":24"));
     CHECK(f.perf.discard() == Outcome::Discard && f.perf.size() == 0);
     CHECK(f.read() == Outcome::Waiting);
     f.period();
@@ -118,6 +123,8 @@ static void unsupported() {
     CHECK(f.contains("\"sceneGpuMs\":null,\"gpuSamples\":0,\"appCpuMs\":null,\"cpuSamples\":0"));
     CHECK(f.contains("\"runSubmits\":null,\"runSceneGpuMs\":null,\"runGpuSamples\":0"));
     CHECK(f.contains("\"runAppCpuMs\":null,\"runCpuSamples\":0"));
+    CHECK(f.contains("\"runAppGpuMs\":null,\"runAppGpuSamples\":0"));
+    CHECK(f.contains("\"runTimeouts\":null,\"runTimeoutPresents\":null"));
     Fixture g;
     CHECK(g.read() == Outcome::Waiting);
     g.c.m_flSumApplicationCPUTimeMS = NAN;
@@ -174,7 +181,91 @@ static void breaksRun(Change mutate) {
     CHECK(*f.perf.data() == '\0');
 }
 
+static void frozenCounters() {
+    Fixture f;
+    CHECK(f.read() == Outcome::Waiting);
+    f.period();
+    CHECK(f.contains("\"runSubmits\":16"));
+    for (int i = 0; i < 4; ++i) {
+        f.tick();
+        f.c.m_nNumFrameSubmits -= 4;
+        f.c.m_flSumApplicationCPUTimeMS -= 16.5;
+        CHECK(f.read() == (i == 3 ? Outcome::Report : Outcome::Waiting));
+    }
+    CHECK(f.contains("\"submits\":null"));
+    CHECK(f.contains("\"runSubmits\":null"));
+    CHECK(f.contains("\"runAppCpuMs\":null,\"runCpuSamples\":0"));
+    CHECK(f.contains("\"runShown\":24"));
+    f.c.m_nNumFrameSubmits += 16;
+    f.c.m_flSumApplicationCPUTimeMS += 66;
+    f.period();
+    CHECK(f.contains("\"submits\":null"));
+    CHECK(f.contains("\"runSubmits\":null"));
+    f.period();
+    CHECK(f.contains("\"runElapsedNs\":1000000000,\"runSamples\":16,\"runSubmits\":16"));
+    CHECK(f.contains("\"runAppCpuMs\":4.125,\"runCpuSamples\":16"));
+    for (int i = 0; i < 4; ++i) {
+        f.tick();
+        f.c.m_flSumApplicationCPUTimeMS -= 16.5;
+        CHECK(f.read() == (i == 3 ? Outcome::Report : Outcome::Waiting));
+    }
+    CHECK(f.contains("\"runSubmits\":32"));
+    CHECK(f.contains("\"runAppCpuMs\":null,\"runCpuSamples\":0"));
+    f.c.m_flSumApplicationCPUTimeMS += 66;
+    f.period();
+    CHECK(f.contains("\"runAppCpuMs\":null,\"runCpuSamples\":0"));
+    f.period();
+    CHECK(f.contains("\"runAppCpuMs\":4.125,\"runCpuSamples\":16"));
+}
+
+static void timeoutsAndGpu() {
+    Fixture f;
+    CHECK(f.read() == Outcome::Waiting);
+    for (int i = 0; i < 8; ++i) {
+        f.tick();
+        if (!(i % 2)) ++f.c.m_nNumTimedOut;
+        f.c.m_nNumFramePresentsTimedOut += 3;
+        CHECK(f.read() == ((i % 4 == 3) ? Outcome::Report : Outcome::Waiting));
+    }
+    CHECK(f.contains("\"timeouts\":2,\"timeoutPresents\":12,\"runTimeouts\":4,\"runTimeoutPresents\":24"));
+    CHECK(f.contains("\"runElapsedNs\":2000000000,\"runSamples\":32,\"runSubmits\":32"));
+    CHECK(f.contains("\"runAppGpuMs\":7.375,\"runAppGpuSamples\":32"));
+    CHECK(f.contains("\"runSceneGpuMs\":4.000,\"runGpuSamples\":16"));
+    f.tick();
+    f.c.m_nNumTimedOut = 0;
+    CHECK(f.read() == Outcome::Discard && !f.perf.size());
+    Fixture g;
+    g.c.m_nNumFramePresentsTimedOut = 5;
+    CHECK(g.read() == Outcome::Waiting);
+    g.period();
+    g.tick();
+    g.c.m_nNumFramePresentsTimedOut = 4;
+    CHECK(g.read() == Outcome::Discard && !g.perf.size());
+    Fixture m;
+    CHECK(m.read() == Outcome::Waiting);
+    m.period();
+    for (int i = 0; i < 4; ++i) {
+        m.tick();
+        m.c.m_flSumApplicationGPUTimeMS -= 29.5;
+        CHECK(m.read() == (i == 3 ? Outcome::Report : Outcome::Waiting));
+    }
+    CHECK(m.contains("\"runAppGpuMs\":null,\"runAppGpuSamples\":0"));
+    CHECK(m.contains("\"runSceneGpuMs\":4.000,\"runGpuSamples\":16"));
+    CHECK(m.contains("\"runAppCpuMs\":4.125,\"runCpuSamples\":32"));
+    m.c.m_flSumApplicationGPUTimeMS += 118;
+    m.period();
+    CHECK(m.contains("\"runAppGpuMs\":null,\"runAppGpuSamples\":0"));
+    m.period();
+    CHECK(m.contains("\"runAppGpuMs\":7.375,\"runAppGpuSamples\":16"));
+    m.c.m_flSumApplicationGPUTimeMS = INFINITY;
+    m.period();
+    CHECK(m.contains("\"runAppGpuMs\":null,\"runAppGpuSamples\":0"));
+    CHECK(m.contains("\"runSubmits\":80"));
+}
+
 int main() {
+    timeoutsAndGpu();
+    frozenCounters();
     positive();
     unsupported();
     variableCadence();
@@ -184,8 +275,6 @@ int main() {
     breaksRun([](Fixture &f) { f.c = {}; });
     breaksRun([](Fixture &f) { ++f.c.m_nNumLoading; });
     breaksRun([](Fixture &f) { ++f.c.m_nNumFramePresentsLoading; });
-    breaksRun([](Fixture &f) { ++f.c.m_nNumTimedOut; });
-    breaksRun([](Fixture &f) { ++f.c.m_nNumFramePresentsTimedOut; });
     breaksRun([](Fixture &f) { f.c.m_nNumFrameSubmits = 0; });
     breaksRun([](Fixture &f) { f.c.m_flSumApplicationCPUTimeMS = 1; });
     breaksRun([](Fixture &f) { f.ns += 250000000; });

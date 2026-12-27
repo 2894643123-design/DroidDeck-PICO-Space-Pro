@@ -13,26 +13,45 @@ internal object PicoVrChatPerformance {
     val choices = listOf(AUTO, 75, 60, 45)
     fun scale(value: Int) = value.takeIf { it in choices } ?: AUTO
 
-    data class Report(val submits: Double?, val gpu: Double?, val cpu: Double?, val seconds: Double)
+    data class Report(
+        val submits: Double?, val gpu: Double?, val cpu: Double?, val seconds: Double, val shown: Double?,
+        val appGpu: Double? = null, val timeouts: Long? = null, val timeoutPresents: Long? = null,
+    )
     val last = MutableStateFlow<Report?>(null)
 
     fun parse(scene: JSONObject, perf: JSONObject, nowNs: Long): Report? {
-        val time = perf.optLong("monotonicNs")
-        val active = scene.optLong("monotonicNs")
-        if (!scene.optBoolean("valid") || scene.optLong("frames") <= 0 ||
-            active <= 0 || time <= 0 || nowNs-active !in 0L..500_000_000L ||
+        fun JSONObject.count(key: String) = when (val number = opt(key)) {
+            is Int -> number.toLong()
+            is Long -> number
+            else -> -1L
+        }
+        val time = perf.count("monotonicNs")
+        val active = scene.count("monotonicNs")
+        if (scene.opt("valid") != true || scene.count("frames") <= 0 ||
+            active < time || time <= 0 || nowNs-active !in 0L until 500_000_000L ||
             nowNs-time !in 0L until 2_000_000_000L) return null
-        val elapsed = perf.optLong("runElapsedNs")
-        if (elapsed !in 1_000_000_000L..86_400_000_000_000L || perf.optLong("runSamples") <= 0) return null
+        val elapsed = perf.count("runElapsedNs")
+        val samples = perf.count("runSamples")
+        if (elapsed !in 1_000_000_000L..86_400_000_000_000L || elapsed > time || samples <= 0) return null
         val seconds = elapsed / 1e9
-        fun ms(key: String, samples: String) = perf.optDouble(key)
-            .takeIf { it.isFinite() && it > 0 && it < 60000 && perf.optLong(samples) > 0 }
-        val rate = perf.optLong("runSubmits", -1).takeIf { it >= 0 }?.let { it / seconds }
-            ?.takeIf { it in 0.0..1000.0 }
-        return Report(rate, ms("runSceneGpuMs","runGpuSamples"), ms("runAppCpuMs","runCpuSamples"),seconds)
+        fun ms(key: String, count: String, limit: Long) = (perf.opt(key) as? Number)?.toDouble()
+            ?.takeIf { it.isFinite() && it > 0 && it < 60000 && perf.count(count) in 1L..limit }
+        fun rate(frames: Long) = (frames / seconds).takeIf { it > 0 && it <= 1000.0 }
+        val submits = perf.count("runSubmits")
+        val fresh = !perf.has("submits") || perf.count("submits") in 1L..submits
+        val gameRate = if (fresh) rate(submits) else null
+        val presented = perf.count("runShown")
+        if (presented > scene.count("frames") || presented > samples) return null
+        val shown = rate(presented)
+        val gpu = ms("runSceneGpuMs", "runGpuSamples", samples)
+        val cpu = if (gameRate != null) ms("runAppCpuMs", "runCpuSamples", submits) else null
+        val appGpu = if (gameRate != null) ms("runAppGpuMs", "runAppGpuSamples", submits) else null
+        val timeouts = perf.count("runTimeouts").takeIf { it >= 0 }
+        val timeoutPresents = perf.count("runTimeoutPresents").takeIf { it >= 0 }
+        return Report(gameRate, gpu, cpu, seconds, shown, appGpu, timeouts, timeoutPresents)
     }
 
-    fun publish(context: Context) {
+    fun publish(context: Context, comparing: Boolean = false) {
         last.value = null
         val prefs = PicoFeatures.prefs(context)
         val testScale = choices.firstOrNull { PicoSessionChecks.enabled(context,"DD_PICO_VRC_SCALE=$it") }
@@ -40,16 +59,17 @@ internal object PicoVrChatPerformance {
         val dir = File(context.filesDir, ".wayland-rt")
         runCatching {
             check(dir.isDirectory || dir.mkdirs())
-            publish(dir, request, prefs.getBoolean(MONITOR, DEFAULT_MONITOR))
+            publish(dir, request, prefs.getBoolean(MONITOR, DEFAULT_MONITOR), comparing)
         }.onFailure { android.util.Log.w("DroidDeckPico", "VRChat performance settings unavailable") }
     }
 
-    fun publish(dir: File, request: Int, monitor: Boolean) {
+    fun publish(dir: File, request: Int, monitor: Boolean, comparing: Boolean = false) {
         val scaleFile = File(dir,"droiddeck-vrc-scale")
         val statsFile = File(dir,"droiddeck-vrc-perf")
         if (scale(request) == AUTO) check(!scaleFile.exists() || scaleFile.delete())
         else scaleFile.writeText("$request\n")
-        if (monitor) statsFile.writeText("1\n") else check(!statsFile.exists() || statsFile.delete())
+        if (monitor) statsFile.writeText(if (comparing) "trial\n" else "1\n")
+        else check(!statsFile.exists() || statsFile.delete())
     }
 
     fun sample(context: Context) {

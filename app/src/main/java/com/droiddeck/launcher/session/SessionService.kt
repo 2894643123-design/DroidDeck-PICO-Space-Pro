@@ -624,6 +624,10 @@ class SessionService : Service() {
         val runtimeDir = File(filesDir, ".wayland-rt").apply { mkdirs() }
         if (!com.droiddeck.launcher.pico.PicoFeatures.headset()) killStragglers()
         val stillStarting = { gen == sessionGen && SessionState.running }
+        if (SessionState.mode == MODE_STEAM && PicoFeatures.headset()) {
+            com.droiddeck.launcher.pico.PicoProcessBudget.begin(this, gen, stillStarting)
+            if (!stillStarting()) return
+        }
         val prootPack = LinuxRuntime.patchedProot(this) || AddonPack.PROOT.await(this, stillStarting)
         val directAudioPack = AddonPack.DIRECTAUDIO.await(this, stillStarting)
         val systemVulkan = SystemVulkanDriver.usesDefault(SessionPrefs.linuxDriver(this))
@@ -2787,6 +2791,7 @@ class SessionService : Service() {
     }
 
     private fun finishSessionStop(status: Int, stoppedGen: Int, afterStopped: () -> Unit = {}) {
+        if (PicoFeatures.headset()) com.droiddeck.launcher.pico.PicoProcessBudget.end(this, stoppedGen)
         mainHandler.post {
             try {
                 if (stoppedGen != sessionGen || SessionState.running) {

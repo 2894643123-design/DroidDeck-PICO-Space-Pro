@@ -4,10 +4,11 @@
 #include <GLES2/gl2ext.h>
 #include <android/hardware_buffer.h>
 #include "xr_gpu_channel.h"
+#include "pico_frame_fences.h"
+#include "pico_ahb/image_pool.h"
 
 class QuestGpuFrames {
-public:
-    bool Start(const std::string &filename, EGLDisplay display) {
+    bool StartCompute(const std::string &filename, EGLDisplay display) {
         const char *extensions = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
         const char *eglExtensions = eglQueryString(display, EGL_EXTENSIONS);
         if (!extensions || !eglExtensions || !strstr(extensions, "GL_EXT_external_buffer")
@@ -27,6 +28,15 @@ public:
         program_ = glCreateProgram(); glAttachShader(program_, shader); glLinkProgram(program_); glDeleteShader(shader);
         GLint linked{}; glGetProgramiv(program_, GL_LINK_STATUS, &linked);
         if (!linked) { Stop(); return false; }
+        return true;
+    }
+public:
+    bool Start(const std::string &filename, EGLDisplay display, bool useAhb = false) {
+        if (useAhb) {
+            if (filename.size() >= sizeof(sockaddr_un::sun_path)) return false;
+            imagePool_ = std::make_unique<ddp::bridge::ImagePool>();
+            if (!imagePool_->start(display)) { imagePool_.reset(); return false; }
+        } else if (!StartCompute(filename, display)) return false;
         lock_ = open((filename + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
         struct stat status{};
         if (lock_ < 0 || fstat(lock_, &status) || !S_ISREG(status.st_mode) || status.st_uid != getuid()
@@ -42,54 +52,93 @@ public:
         return true;
     }
 
-    bool Take(DroidDeckXrFrameHeader &header, GLuint &texture) {
+    void Reap() {
+        if (acks_.pending() && !acks_.poll(xr_frame_now(), [this](uint64_t id) { return Ack(id); })) {
+            rejected_++;
+            Disconnect();
+        }
+    }
+
+    bool Take(DroidDeckXrFrameHeader &header, GLuint &texture, bool async = false) {
         if (listener_ < 0) return false;
+        Reap();
+        const auto disconnectPeer = [&] {
+            Disconnect();
+            if (imagePool_) {
+                if (imagePool_->owns(texture)) { header.frame_id = 0; texture = 0; }
+                DropPool();
+            }
+        };
         if (peer_ < 0) {
             peer_ = accept4(listener_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
             if (peer_ < 0) return false;
-            if (!xr_frame_peer(peer_)) { Disconnect(); return false; }
+            if (!xr_frame_peer(peer_)) { disconnectPeer(); return false; }
             configured_ = false; deadline_ = xr_frame_now() + 2000000000LL;
         }
         pollfd ready{peer_, POLLIN, 0};
         if (poll(&ready, 1, 0) <= 0) {
-            if (!configured_ && xr_frame_now() > deadline_) Disconnect();
+            if (!configured_ && xr_frame_now() > deadline_) disconnectPeer();
             return false;
         }
-        if (!(ready.revents & POLLIN)) { Disconnect(); return false; }
+        if (!(ready.revents & POLLIN)) { disconnectPeer(); return false; }
         if (!configured_) {
+            if (imagePool_ && imagePool_->owns(texture)) { header.frame_id = 0; texture = 0; }
             XrGpuRequest request;
             if (!xr_gpu_receive(peer_, &request, sizeof(request)) || request.magic != XR_GPU_MAGIC
                 || request.version != XR_GPU_VERSION || !xr_gpu_dimensions(request.width, request.height)
-                || !Allocate(request.width, request.height)) { Disconnect(); return false; }
+                || !Allocate(request.width, request.height)) { disconnectPeer(); return false; }
             XrGpuPoolInfo info; info.width = width_; info.height = height_;
             for (unsigned index = 0; index < XR_GPU_SLOTS; index++) info.sizes[index] = sizes_[index];
             configured_ = xr_gpu_send(peer_, &info, sizeof(info), fds_.data(), fds_.size());
             for (int &fd : fds_) { if (fd >= 0) close(fd); fd = -1; }
-            if (!configured_) Disconnect();
+            if (!configured_) disconnectPeer();
             return false;
         }
         XrGpuFrame frame;
-        if (!xr_gpu_receive(peer_, &frame, sizeof(frame))) { Disconnect(); return false; }
+        if (!xr_gpu_receive(peer_, &frame, sizeof(frame))) { disconnectPeer(); return false; }
         auto state = xr_gpu_frame_state(frame, width_, height_, lastFrame_, xr_frame_now());
-        if (state == XrGpuFrameState::Invalid) {
-            rejected_++; Disconnect(); return false;
+        if (state == XrGpuFrameState::Invalid || !acks_.free(frame.slot)) {
+            rejected_++; disconnectPeer(); return false;
         }
         lastFrame_ = frame.header.frame_id;
         if (state == XrGpuFrameState::Stale) {
             dropped_++;
-            if (!xr_gpu_send(peer_, &frame.header.frame_id, sizeof(frame.header.frame_id))) Disconnect();
+            if (!Ack(frame.header.frame_id)) disconnectPeer();
             return false;
         }
+        // Output may replace or overwrite the previous image before the new frame is accepted.
+        header.frame_id = 0;
+        texture = 0;
+        if (imagePool_) {
+            const auto begin = xr_frame_now();
+            if (!imagePool_->copy(frame.slot, (frame.flags & XR_GPU_BGRA) != 0,
+                                  frame.header.color_space == DROIDDECK_XR_COLOR_SRGB_RGBA8, texture) ||
+                !Ack(frame.header.frame_id)) {
+                texture = 0;
+                rejected_++;
+                Stop();
+                return false;
+            }
+            copyNs_ += xr_frame_now() - begin;
+            header = frame.header;
+            ++received_;
+            if (received_ == 1)
+                __android_log_print(ANDROID_LOG_INFO,"DroidDeckXR","AHB first copy completed");
+            return true;
+        }
         if (!Output()) { Disconnect(); return false; }
+        const auto begin = xr_frame_now();
         glMemoryBarrier(GL_ALL_BARRIER_BITS);
         glUseProgram(program_); glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffers_[frame.slot]);
         glUniform1i(glGetUniformLocation(program_, "bgra"), !!(frame.flags & XR_GPU_BGRA));
         glBindImageTexture(0, raw_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
         glDispatchCompute((width_ + 7) / 8, (height_ + 7) / 8, 1);
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-        glFinish();
-        if (glGetError() != GL_NO_ERROR) { rejected_++; Disconnect(); return false; }
-        if (!xr_gpu_send(peer_, &frame.header.frame_id, sizeof(frame.header.frame_id))) Disconnect();
+        if (!acks_.submit(frame.slot, frame.header.frame_id, begin, async, [this](uint64_t id) { return Ack(id); })) {
+            rejected_++; Disconnect(); return false;
+        }
+        copyNs_ += xr_frame_now() - begin;
+        if (async && !acks_.fallback()) ++fenced_;
         received_++;
         header = frame.header;
         texture = header.color_space == DROIDDECK_XR_COLOR_SRGB_RGBA8 ? srgb_ : raw_;
@@ -99,15 +148,44 @@ public:
     uint64_t Received() const { return received_; }
     uint64_t Rejected() const { return rejected_; }
     uint64_t Dropped() const { return dropped_; }
+    uint64_t Fenced() const { return fenced_; }
+    unsigned Pending() const { return acks_.pending(); }
+    bool Fallback() const { return acks_.fallback(); }
+    int64_t CopyNs() const { return copyNs_; }
     void Stop() {
         Disconnect(); DropPool();
-        glDeleteTextures(1, &srgb_); glDeleteTextures(1, &raw_); srgb_ = raw_ = 0;
+        if (imagePool_) {
+            imagePool_.reset();
+            __android_log_print(ANDROID_LOG_INFO,"DroidDeckXR","AHB resources released ok=%d",ddp::bridge::cleanupOk);
+        }
+        if (srgb_) glDeleteTextures(1, &srgb_);
+        if (raw_) glDeleteTextures(1, &raw_);
+        srgb_ = raw_ = 0;
         if (program_) glDeleteProgram(program_); program_ = 0;
         if (listener_ >= 0) close(listener_); listener_ = -1;
         if (!filename_.empty()) unlink(filename_.c_str()); filename_.clear();
         if (lock_ >= 0) close(lock_); lock_ = -1;
     }
 private:
+    std::unique_ptr<ddp::bridge::ImagePool> imagePool_;
+    struct Gl {
+        using Sync = GLsync;
+        static Sync insert() { return glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); }
+        static bool flush() { glFlush(); return glGetError() == GL_NO_ERROR; }
+        static bool finish() { glFinish(); return glGetError() == GL_NO_ERROR; }
+        static void destroy(Sync sync) { glDeleteSync(sync); }
+        static ddp::FenceState test(Sync sync) {
+            switch (glClientWaitSync(sync, 0, 0)) {
+            case GL_ALREADY_SIGNALED:
+            case GL_CONDITION_SATISFIED: return ddp::FenceState::Complete;
+            case GL_TIMEOUT_EXPIRED: return ddp::FenceState::Pending;
+            default: return ddp::FenceState::Failed;
+            }
+        }
+    };
+    ddp::FrameFences<Gl, XR_GPU_SLOTS> acks_;
+    uint64_t fenced_{};
+    int64_t copyNs_{};
     int listener_ = -1, peer_ = -1, lock_ = -1;
     std::string filename_;
     bool configured_ = false;
@@ -123,9 +201,24 @@ private:
     PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC client_{};
     PFNGLTEXTUREVIEWOESPROC view_{};
 
-    void Disconnect() { if (peer_ >= 0) close(peer_); peer_ = -1; configured_ = false; lastFrame_ = 0; }
+    bool Ack(uint64_t id) { return peer_ >= 0 && xr_gpu_send(peer_, &id, sizeof(id)); }
+    void Disconnect() {
+        acks_.cancel();
+        if (peer_ >= 0) close(peer_);
+        peer_ = -1; configured_ = false; lastFrame_ = 0;
+    }
     void DropPool() {
-        if (buffers_[0]) glFinish();
+        acks_.cancel();
+        if (imagePool_) {
+            imagePool_->clear();
+            for (int &fd : fds_) { if (fd >= 0) close(fd); fd = -1; }
+            return;
+        }
+        if (buffers_[0]) {
+            glFinish();
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
         glDeleteBuffers(buffers_.size(), buffers_.data()); buffers_.fill(0);
         for (auto *&buffer : hardware_) { if (buffer) AHardwareBuffer_release(buffer); buffer = nullptr; }
         for (int &fd : fds_) { if (fd >= 0) close(fd); fd = -1; }
@@ -164,6 +257,7 @@ private:
     }
     bool Allocate(uint32_t width, uint32_t height) {
         DropPool(); width_ = width; height_ = height;
+        if (imagePool_) return imagePool_->allocate(width,height,fds_,sizes_);
         const uint64_t bytes = uint64_t(width) * height * 4;
         GLint64 limit{}; glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &limit);
         if (bytes > static_cast<uint64_t>(limit)) return false;

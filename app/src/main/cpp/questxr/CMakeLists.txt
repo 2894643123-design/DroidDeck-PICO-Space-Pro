@@ -12,6 +12,6 @@ if(CMAKE_HOST_WIN32)
     # Windows short paths may rename clang++.exe to CLANG_~1.EXE, losing its C++ driver mode.
     target_link_options(droiddeckxr PRIVATE --driver-mode=g++)
 endif()
-target_link_libraries(droiddeckxr PRIVATE droiddeckxr_glue OpenXR::openxr_loader EGL GLESv3 android jnigraphics log)
+target_link_libraries(droiddeckxr PRIVATE droiddeckxr_glue OpenXR::openxr_loader EGL GLESv3 android jnigraphics log vulkan)
 
 target_include_directories(droiddeckxr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../tools/vr/src)

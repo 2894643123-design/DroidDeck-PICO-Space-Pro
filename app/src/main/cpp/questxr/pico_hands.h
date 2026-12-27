@@ -73,6 +73,7 @@ public:
     }
 
     bool activeChannel() const { return channel_; }
+    bool usingHands() const { return channel_ && usingHands_; }
     void neutral() {
         ++epoch_;
         acquired_ = 0; lastValid_ = 0; usingHands_ = false;

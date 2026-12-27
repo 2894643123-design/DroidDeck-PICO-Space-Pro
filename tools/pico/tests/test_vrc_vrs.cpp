@@ -6,7 +6,14 @@ using namespace ddp::vrs;
 int main() {
     const char receipt[] = "{\"valid\":true,\"frames\":2,\"monotonicNs\":1000000000}\n";
     assert(sceneActive(receipt, 1000000000));
-    assert(sceneActive(receipt, 1500000000));
+    uint64_t stamp = 0;
+    assert(sceneActive(receipt, 1499999999, &stamp));
+    assert(stamp == 1000000000);
+    assert(sceneFresh(stamp, 1499999999));
+    assert(!sceneFresh(stamp, 1500000000));
+    assert(!sceneActive(receipt, 1500000000, &stamp));
+    assert(!stamp);
+    assert(!sceneFresh(0, 1));
     assert(!sceneActive(receipt, 1500000001));
     assert(!sceneActive(receipt, 999999999));
     assert(!sceneActive("", 1));

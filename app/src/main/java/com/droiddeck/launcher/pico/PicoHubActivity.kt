@@ -131,6 +131,7 @@ class PicoHubActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        lifecycleScope.launch(Dispatchers.IO) { PicoProcessBudget.recoverIfIdle(applicationContext) }
         revision++
     }
 
@@ -158,9 +159,10 @@ class PicoHubActivity : ComponentActivity() {
 
     internal fun refreshFacts() { revision++ }
 
-    internal fun openChildDeveloperSettings() {
+    internal fun openChildDeveloperSettings(wireless: Boolean = false) {
         val developer = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-            if (PhantomProcessLimit.hasDeveloperToggle())
+            if (wireless) putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+            else if (PhantomProcessLimit.hasDeveloperToggle())
                 putExtra(":settings:fragment_args_key", "disable_phantom_process_monitor")
         }
         if (runCatching { startActivity(developer) }.isSuccess) return
@@ -254,7 +256,7 @@ class PicoHubActivity : ComponentActivity() {
         }
     }
 
-    internal fun openClient(target: String) {
+    internal fun openClient(target: String, calibrate: Boolean = false) {
         if (SessionState.phase == SessionPhase.STOPPING) { notifyUser(getString(com.droiddeck.launcher.R.string.pico_session_stopping)); return }
         if (PicoPackages.progress.value.running) { notifyUser("请等组件安装完成"); return }
         if (target == "cinema" && !PicoFeatures.nativeVr()) {
@@ -281,6 +283,7 @@ class PicoHubActivity : ComponentActivity() {
             next.action = Intent.ACTION_MAIN
             next.putExtra("pico_entry",target)
         }
+        PicoControllerAlignment.requestPanel(calibrate && target == "steamvr")
         startActivity(next)
     }
 

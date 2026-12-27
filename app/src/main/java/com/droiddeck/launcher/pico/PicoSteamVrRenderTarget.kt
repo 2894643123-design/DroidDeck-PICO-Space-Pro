@@ -3,13 +3,13 @@ package com.droiddeck.launcher.pico
 import android.content.Context
 import java.io.File
 
-/** One launch's game render recommendation. The guest's eye poses, FOV and output remain unchanged. */
 internal object PicoSteamVrRenderTarget {
     const val KEY = "steamVrRenderTarget"
     const val REDUCED = 0
     const val NATIVE = 1
     const val PERFORMANCE = 2
     const val LOW = 3
+    const val LIGHT = 4
     const val PERIPHERY_KEY = "steamVrPeripheralDivisor"
     const val PERIPHERY_DEFAULT = 3
     const val FOCUS_RANGE_KEY = "steamVrFocusRange"
@@ -21,28 +21,32 @@ internal object PicoSteamVrRenderTarget {
 
     fun peripheral(value: Int) = if (value in 2..4) value else PERIPHERY_DEFAULT
     fun clean(value: Int) = when (value) {
-        NATIVE, PERFORMANCE, LOW -> value
+        NATIVE, PERFORMANCE, LOW, LIGHT -> value
         else -> REDUCED
+    }
+    fun spacePro(model: String) = model.equals("B3110", ignoreCase = true)
+    fun forSession(saved: Int, model: String, forceLowTarget: Boolean): Int = when {
+        forceLowTarget || (saved == LIGHT && !spacePro(model)) -> LOW
+        else -> clean(saved)
     }
     fun token(setting: Int) = when (clean(setting)) {
         NATIVE -> "native\n"
         PERFORMANCE -> "1600x1500\n"
         LOW -> "1280x1200\n"
+        LIGHT -> "light-1280x1200\n"
         else -> "1920x1800\n"
     }
 
     private fun directory(context: Context) = File(context.filesDir, ".wayland-rt")
     fun clear(context: Context) { File(directory(context), FILE).delete() }
 
-    fun publish(context: Context): Boolean {
+    fun publish(context: Context, requested: Int): Boolean {
         val dir = directory(context)
         val destination = File(dir, FILE)
         return runCatching {
             check(dir.isDirectory || dir.mkdirs())
             val staging = File.createTempFile("pico-render-", ".tmp", dir)
             try {
-                val saved = PicoFeatures.prefs(context).getInt(KEY, REDUCED)
-                val requested = if (PicoSessionChecks.enabled(context, "DD_PICO_LOW_TARGET=1")) LOW else saved
                 staging.writeText(token(requested))
                 check(staging.renameTo(destination))
             } finally {

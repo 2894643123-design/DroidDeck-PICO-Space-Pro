@@ -21,6 +21,15 @@ class PicoSteamVrRenderTargetTest {
         assertEquals(3, PicoSteamVrRenderTarget.peripheral(99))
     }
 
+    @Test fun lightOutputOnlyChangesAnExplicitSpaceProSession() {
+        val target = PicoSteamVrRenderTarget
+        assertEquals(target.LIGHT, target.forSession(target.LIGHT, "B3110", false))
+        assertEquals(target.LOW, target.forSession(target.LIGHT, "another PICO", false))
+        assertEquals(target.LOW, target.forSession(target.LIGHT, "B3110", true))
+        assertEquals(target.REDUCED, target.forSession(target.REDUCED, "B3110", false))
+        assertEquals("light-1280x1200\n", target.token(target.LIGHT))
+    }
+
     @Test fun nativeIsExplicitAndUnsupportedChoiceReturnsReducedDefault() {
         assertEquals("1920x1800\n", PicoSteamVrRenderTarget.token(PicoSteamVrRenderTarget.REDUCED))
         assertEquals("native\n", PicoSteamVrRenderTarget.token(PicoSteamVrRenderTarget.NATIVE))

@@ -1985,7 +1985,10 @@ case $mode in
       ime_ibus_socket=
       unset IBUS_ADDRESS
     }
-    if [ -x /usr/local/bin/droiddeck-steam-ime ] && [ -x /usr/local/lib/droiddeck-ime/ibus-engine-pinyin ] \
+    if [ "${DD_PICO_MANAGED_BUS:-0}" = 1 ] && [ "${DD_PICO_NO_STEAM_PINYIN:-0}" = 1 ] &&
+       [ -z "${DD_DESKTOP:-}" ] && [ "${DD_STEAM_UI:-}" != desktop ]; then
+      echo "== pico: Steam pinyin not requested for this session"
+    elif [ -x /usr/local/bin/droiddeck-steam-ime ] && [ -x /usr/local/lib/droiddeck-ime/ibus-engine-pinyin ] \
        && [ -x /usr/bin/ibus-daemon ] && [ -x /usr/bin/ibus ]; then
       ime_ibus_socket="${XDG_RUNTIME_DIR:-/run/droiddeck}/droiddeck-ibus-$$.sock"
       IBUS_ADDRESS="unix:path=$ime_ibus_socket" /usr/local/bin/droiddeck-steam-ime &

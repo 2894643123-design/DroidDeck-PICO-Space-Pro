@@ -60,11 +60,20 @@ const char *const kHandCamPath = "/run/droiddeck/" DROIDDECK_HANDCAM_FILE;
 const char *const kHandTraceFlag = "/run/droiddeck/droiddeck-handtrace.on";
 const char *const kPicoRenderTarget = "/run/droiddeck/droiddeck-pico-render-target";
 
+droiddeck::WsiDisplay StartupDisplay() {
+    return droiddeck::FixedWsiDisplay(std::getenv("DROIDDECK_VR_PRESENT"), std::getenv("DROIDDECK_VR_DISPLAY_MODE"));
+}
+
+bool PicoSession() {
+    const char *value = std::getenv("DD_PICO_MANAGED_BUS");
+    return value && !std::strcmp(value, "1");
+}
+
 droiddeck::PicoRenderPreset ReadPicoRenderTarget() {
     const int fd = open(kPicoRenderTarget, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return droiddeck::PicoRenderPreset::Native;
     struct stat info{};
-    char value[16]{};
+    char value[17]{};
     const auto readSize = fstat(fd, &info) == 0 && S_ISREG(info.st_mode)
         ? read(fd, value, sizeof(value)) : -1;
     close(fd);
@@ -1062,14 +1071,14 @@ public:
         PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(id_);
         XrTrackingFile tracking;
         DroidDeckXrTracking packet{};
-        xrMode_ = androidXr_ || (tracking.Read(&packet) && XrTrackingFile::Fresh(packet));
+        const bool fresh = !androidXr_ && tracking.Read(&packet) && XrTrackingFile::Fresh(packet);
+        xrMode_ = androidXr_ || fresh || StartupDisplay().width;
         const PadProfile profile = androidXrHands_ ? PadProfile::Index : xrMode_ ? PadProfile::Touch : profile_;
         touch_ = profile == PadProfile::Touch;
         index_ = profile == PadProfile::Index;
-        const bool pico = xrMode_ && xrIsPicoController(packet);
-        // Keep the known-working Quest mesh and Touch bindings; PICO grip is transformed in the host.
+        const bool pico = !androidXrHands_ && xrMode_ && ((fresh && xrIsPicoController(packet)) || PicoSession());
         const char *model = pico ? "DroidDeck PICO Controller" : touch_ ? "DroidDeck Quest Touch" : index_ ? "DroidDeck Index Hand" : "DroidDeck Pad Hand";
-        VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, androidXrHands_ ? "DroidDeck Tracked Hand" : androidXr_ ? "DroidDeck XR Controller" : model);
+        VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, androidXrHands_ ? "DroidDeck Tracked Hand" : androidXr_ && !pico ? "DroidDeck XR Controller" : model);
         VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, pico ? "PICO" : androidXr_ ? "DroidDeck" : touch_ ? "Meta" : index_ ? "Valve" : "DroidDeck");
         VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, TrackingSystemName(xrMode_));
         VRProperties()->SetStringProperty(c, Prop_ActualTrackingSystemName_String, "droiddeck");
@@ -1123,7 +1132,8 @@ public:
             if (touch_) in->CreateBooleanComponent(c, "/input/thumbrest/touch", &thumbrestTouch_);
         }
         if (!androidXrHands_) in->CreateHapticComponent(c, "/output/haptic", &haptic_);
-        Log("%s hand activated (%s)", right_ ? "right" : "left", xrMode_ ? (androidXrHands_ ? "tracked hand" : pico ? "PICO controller (aligned Quest model, Touch bindings)" : "Touch controller") : model);
+        Log("%s hand activated (%s)", right_ ? "right" : "left", xrMode_ ? (androidXrHands_ ? "tracked hand" :
+            pico ? "PICO controller, calibrated grip, Quest model, Touch bindings" : "Touch controller") : model);
         return VRInitError_None;
     }
     void Deactivate() override { ClearInputs(); id_ = k_unTrackedDeviceIndexInvalid; }
@@ -1473,18 +1483,26 @@ public:
         if (height_ <= 0) height_ = 1080;
         float hz = VRSettings()->GetFloat(kSettingsSection, "displayFrequency");
         if (hz <= 0.0f) hz = 60.0f;
-        DroidDeckXrTracking xr;
-        xrMode_ = xr_.Read(&xr) && XrTrackingFile::Fresh(xr);
+        DroidDeckXrTracking xr{};
+        const bool fresh = xr_.Read(&xr) && XrTrackingFile::Fresh(xr);
+        const auto display = StartupDisplay();
+        xrMode_ = fresh || display.width;
+        const bool calibrated = fresh && XrTrackingFile::Tracked(xr.head) &&
+            XrTrackingFile::Tracked(xr.eyes[0].pose) && XrTrackingFile::Tracked(xr.eyes[1].pose);
+        pendingCalibration_ = xrMode_ && !calibrated;
         picoRenderPreset_ = xrMode_ ? ReadPicoRenderTarget() : droiddeck::PicoRenderPreset::Native;
-        androidXr_ = xrMode_ && droiddeck::xr::isAndroidXr(xr);
-        if (xrMode_) {
+        androidXr_ = fresh && droiddeck::xr::isAndroidXr(xr);
+        if (display.width) {
+            width_ = display.width; height_ = display.height; hz = display.hz;
+            if (!fresh) Log("WSI display fixed at %dx%d, waiting for live XR calibration", width_, height_);
+        } else if (fresh) {
             width_ = xr.eyes[0].width * 2; height_ = xr.eyes[0].height;
             hz = 1000000000.f / xr.period_ns;
         }
         tanHalf_ = 1.0f;
         eyeAspect_ = (width_ * 0.5f) / height_;
         droiddeck_headpose hp;
-        if (pose_.Read(&hp) && hp.tan_half_fov > 0.0f) {
+        if (!display.width && pose_.Read(&hp) && hp.tan_half_fov > 0.0f) {
             tanHalf_ = hp.tan_half_fov;
             if (hp.eye_aspect > 0.0f) eyeAspect_ = hp.eye_aspect;
             sentMono_ = (hp.flags & DROIDDECK_HEADPOSE_MONO) != 0;
@@ -1496,28 +1514,19 @@ public:
         sentHz_ = hz;
         sentTan_ = tanHalf_;
         sentAspect_ = eyeAspect_;
-        const bool pico = xrMode_ && xrIsPicoController(xr);
+        const bool pico = xrMode_ && ((fresh && xrIsPicoController(xr)) || PicoSession());
         VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, pico ? "DroidDeck PICO OpenXR" : androidXr_ ? "DroidDeck Android XR" : xrMode_ ? "DroidDeck Quest OpenXR" : "DroidDeck Cardboard");
         VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, pico ? "PICO" : "DroidDeck");
         VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, TrackingSystemName(xrMode_));
         VRProperties()->SetStringProperty(c, Prop_ActualTrackingSystemName_String, "droiddeck");
-        VRProperties()->SetFloatProperty(c, Prop_UserIpdMeters_Float, 0.064f);
-        if (xrMode_) {
-            VRServerDriverHost()->SetDisplayEyeToHead(id_, XrEyeToHead(xr.head, xr.eyes[0].pose), XrEyeToHead(xr.head, xr.eyes[1].pose));
-            dm_.ConfigureXr(xr);
-            float distanceSquared = 0;
-            for (int axis = 0; axis < 3; axis++) {
-                float difference = xr.eyes[0].pose.position[axis] - xr.eyes[1].pose.position[axis];
-                distanceSquared += difference * difference;
-            }
-            VRProperties()->SetFloatProperty(c, Prop_UserIpdMeters_Float, std::sqrt(distanceSquared));
-        }
+        if (!xrMode_) VRProperties()->SetFloatProperty(c, Prop_UserIpdMeters_Float, 0.064f);
+        if (calibrated) ConfigureXr(xr);
         VRProperties()->SetFloatProperty(c, Prop_UserHeadToEyeDepthMeters_Float, 0.0f);
         VRProperties()->SetFloatProperty(c, Prop_DisplayFrequency_Float, hz);
         VRProperties()->SetFloatProperty(c, Prop_SecondsFromVsyncToPhotons_Float, 0.011f);
         VRProperties()->SetUint64Property(c, Prop_CurrentUniverseId_Uint64, 2);
         chaperone_.Reset();
-        if (xrMode_) PublishChaperone(xr);
+        if (fresh) PublishChaperone(xr);
         VRProperties()->SetBoolProperty(c, Prop_IsOnDesktop_Bool, false);
         VRProperties()->SetBoolProperty(c, Prop_DisplayDebugMode_Bool, false);
         directMode_ = VRSettings()->GetBool(kSettingsSection, "directMode");
@@ -1533,7 +1542,7 @@ public:
         VRProperties()->SetBoolProperty(c, Prop_HasVirtualDisplayComponent_Bool, virtualDisplay_);
         VRProperties()->SetBoolProperty(c, Prop_ContainsProximitySensor_Bool, true);
         VRDriverInput()->CreateBooleanComponent(c, "/proximity", &proximity_);
-        VRDriverInput()->UpdateBooleanComponent(proximity_, true, 0);
+        VRDriverInput()->UpdateBooleanComponent(proximity_, !pendingCalibration_, 0);
         Log("HMD activated: %dx%d at %.0f Hz, eye tan(half fov) %.3f, eye aspect %.3f", width_, height_, hz, tanHalf_.load(), eyeAspect_.load());
         uint32_t renderW, renderH;
         GetRecommendedRenderTargetSize(&renderW, &renderH);
@@ -1681,6 +1690,26 @@ public:
     }
 
 private:
+    void ConfigureXr(const DroidDeckXrTracking &xr) {
+        VRServerDriverHost()->SetDisplayEyeToHead(id_, XrEyeToHead(xr.head, xr.eyes[0].pose), XrEyeToHead(xr.head, xr.eyes[1].pose));
+        dm_.ConfigureXr(xr);
+        float distanceSquared = 0;
+        for (int axis = 0; axis < 3; axis++) {
+            const float difference = xr.eyes[0].pose.position[axis] - xr.eyes[1].pose.position[axis];
+            distanceSquared += difference * difference;
+        }
+        VRProperties()->SetFloatProperty(container_, Prop_UserIpdMeters_Float, std::sqrt(distanceSquared));
+        if (!pendingCalibration_) return;
+        pendingCalibration_ = false;
+        HmdRect2_t rect[2]{};
+        for (int i = 0; i < 2; ++i)
+            xr_frame_projection_raw(xr.eyes[i].fov, &rect[i].vTopLeft.v[0], &rect[i].vBottomRight.v[0],
+                                    &rect[i].vTopLeft.v[1], &rect[i].vBottomRight.v[1]);
+        VRServerDriverHost()->SetDisplayProjectionRaw(id_, rect[0], rect[1]);
+        VRServerDriverHost()->VendorSpecificEvent(id_, VREvent_LensDistortionChanged, VREvent_Data_t{}, 0.0);
+        Log("WSI display calibrated from live XR tracking");
+    }
+
     void UpdateEye(const droiddeck_headpose &hp) {
         sentTan_ = tanHalf_ = hp.tan_half_fov;
         sentAspect_ = eyeAspect_ = hp.eye_aspect;
@@ -1725,6 +1754,9 @@ private:
         auto lastSent = std::chrono::steady_clock::now();
         uint32_t lastLatch = 0;
         bool headInvalid = false;
+        const bool pico = xrMode_ && PicoSession();
+        uint32_t gripSeq = 0, gripCount = 0, lateGrip = 0, bothGrips = 0;
+        int64_t gripDelta = 0;
         auto lastHands = lastSent - std::chrono::seconds(1);
         auto publishHead = [&](const DriverPose_t &head) {
             headInvalid = !head.poseIsValid;
@@ -1748,7 +1780,30 @@ private:
                 if (now - lastHands >= std::chrono::milliseconds(2)) {
                     lastHands = now;
                     bool fresh = xr_.Read(&xr) && XrTrackingFile::Fresh(xr);
+                    if (ResumePicoHandChannel(pico, fresh, xr)) Log("PICO hand input channel restored from live XR tracking");
+                    if (pendingCalibration_ && fresh && XrTrackingFile::Tracked(xr.head) &&
+                        XrTrackingFile::Tracked(xr.eyes[0].pose) && XrTrackingFile::Tracked(xr.eyes[1].pose))
+                        ConfigureXr(xr);
                     if (fresh) PublishChaperone(xr);
+                    if (pico && fresh && haveLatch && xr.seq != gripSeq && XrTrackingFile::Tracked(latched.head)) {
+                        gripSeq = xr.seq;
+                        const bool left = xr.hands[0].active && XrTrackingFile::Tracked(xr.hands[0].pose);
+                        const bool right = xr.hands[1].active && XrTrackingFile::Tracked(xr.hands[1].pose);
+                        if (left || right) {
+                            const auto delta = xr.predicted_ns > 0 && latched.predicted_ns > 0
+                                ? std::abs(xr.predicted_ns - latched.predicted_ns)
+                                : std::abs(xr.sampled_ns - latched.sampled_ns);
+                            gripDelta += std::min<int64_t>(delta, 500000000LL);
+                            lateGrip += delta > xr.period_ns;
+                            bothGrips += left && right;
+                            if (++gripCount == 180) {
+                                Log("PICO grip samples=%u both=%u meanSkewUs=%lld overPeriod=%u",
+                                    gripCount, bothGrips, (long long)(gripDelta / gripCount / 1000), lateGrip);
+                                gripCount = lateGrip = bothGrips = 0;
+                                gripDelta = 0;
+                            }
+                        }
+                    }
                     picoEye_.tick();
                     if (picoEye_.ready() != picoEyeAdvertised_) {
                         picoEyeAdvertised_ = picoEye_.ready();
@@ -1973,6 +2028,13 @@ public:
     void SetHands(CardboardController *left, CardboardController *right) { hands_[0] = left; hands_[1] = right; }
     void SetSticksMoveHands(bool on) { sticksMoveHands_ = on; }
 
+    bool ResumePicoHandChannel(bool pico, bool fresh, const DroidDeckXrTracking &tracking) {
+        if (!pico || !fresh || !droiddeck::xr::isAndroidXr(tracking) || androidXr_) return false;
+        androidXr_ = true;
+        return true;
+    }
+    bool HasAndroidXrInput() const { return androidXr_; }
+
     CardboardController *ActiveHand(int side) {
         CardboardController *wanted = hands_[side].load();
         if (wanted != active_[side]) {
@@ -1993,7 +2055,7 @@ private:
     droiddeck_spatialpose lastSpatialSnapshot_{};
     XrTrackingFile xr_;
     XrAtomicFile<DroidDeckXrInputV2> xrInput_;
-    bool androidXr_ = false;
+    std::atomic<bool> androidXr_{false};
     bool xrHandMode_ = true;
     XrAtomicFile<DroidDeckXrSkeleton> xrSkeleton_;
     droiddeck::xr::HandDashboardChord xrDashboard_;
@@ -2001,6 +2063,7 @@ private:
     int64_t xrDashboardAt_ = 0;
     XrTrackingFile latch_{"/run/droiddeck/" DROIDDECK_XR_LATCH_FILE};
     XrChaperoneOrigin chaperone_;
+    bool pendingCalibration_ = false;
     bool xrMode_ = false;
     PadRing pad_;
     PadState lastPad_;
@@ -2061,6 +2124,7 @@ public:
     const char *const *GetInterfaceVersions() override { return k_InterfaceVersions; }
     void RunFrame() override {
         const auto now = std::chrono::steady_clock::now();
+        if (!androidXrSession_ && hmd_.HasAndroidXrInput() && PicoSession()) androidXrSession_ = true;
         if (androidXrSession_) ApplyPadConfig(false);
         else if (now - lastConfigCheck_ > std::chrono::seconds(1)) {
             lastConfigCheck_ = now;

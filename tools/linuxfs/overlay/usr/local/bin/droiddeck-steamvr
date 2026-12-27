@@ -8,18 +8,23 @@ layer=$vrdir/layer
 logs=$HOME/.local/share/Steam/logs
 state=${XDG_RUNTIME_DIR:-/tmp}/droiddeck-steamvr
 umask 077
-mkdir -p "$state"
-chmod 700 "$state"
+if [ "${1:-status}" != status ] || [ ! -f "$state/active" ] || [ -L "$state" ]; then
+    mkdir -p "$state"
+    chmod 700 "$state"
+fi
 
 PKG_URL=https://steamdeck-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/deckard-steamvr-rel-r25358740%2B28b72a4f-1-aarch64.pkg.tar.zst
 PKG_SHA256=90a600775eb3e8856dc475f83166a93a290a0b1f3b4e82a69c8e2a8f06b9ddc9
 
 alive() {
     for p in $(pgrep -x "$1"); do
-        case "$(awk '/^State:/ { print $2 }' "/proc/$p/status" 2>/dev/null)" in
-        Z|'') ;;
-        *) return 0 ;;
-        esac
+        while read -r field value rest; do
+            [ "$field" = State: ] || continue
+            case "$value" in
+            Z|'') break ;;
+            *) return 0 ;;
+            esac
+        done 2>/dev/null < "/proc/$p/status"
     done
     return 1
 }
@@ -32,11 +37,15 @@ start_vrc_observer() {
         tries=0
         while [ -f "$state/active" ] && [ "$tries" -lt 60 ]; do
             if running && alive vrcompositor; then
-                /usr/local/bin/droiddeck-vrc-scene
-                case $? in
-                    3) : ;;
-                    *) exit 0 ;;
-                esac
+                export DD_VRC_SCENE_ATTEMPTS=$((60-tries))
+                if [ "${DD_SPAWN_DAEMONS:-1}" = 1 ] && [ -n "${DDNATV_ROOT:-}" ] &&
+                   [ -n "${DD_SPAWN:-}" ] && [ -x /usr/local/bin/droiddeck-spawn ]; then
+                    case "${DD_SPAWN_SESSION:-}" in
+                        ''|0*|*[!0-9]*|??????????*) ;;
+                        *) exec /usr/local/bin/droiddeck-spawn -- /usr/local/bin/droiddeck-vrc-scene ;;
+                    esac
+                fi
+                exec /usr/local/bin/droiddeck-vrc-scene
             fi
             tries=$((tries+1))
             sleep 1
@@ -72,12 +81,15 @@ configure_graphics() {
 # shows SteamVR they run at a lower priority.
 steam_ui_priority() {
     status=0
+    priority=$1
     for p in $(pgrep -x steamwebhelper); do
+        set --
         for t in /proc/"$p"/task/*; do
-            renice -n "$1" -p "${t##*/}" >/dev/null 2>&1 || [ ! -e "$t" ] || status=1
+            [ ! -d "$t" ] || set -- "$@" "${t##*/}"
         done
+        [ "$#" = 0 ] || renice -n "$priority" -p "$@" >/dev/null 2>&1 || status=1
     done
-    [ "$status" = 0 ] || echo "could not set every Steam web helper thread to priority $1" >&2
+    [ "$status" = 0 ] || echo "could not set every Steam web helper thread to priority $priority" >&2
     return "$status"
 }
 
@@ -112,10 +124,27 @@ stop() {
     done
     # A SteamVR process killed while holding the IPC mutex in this file leaves it locked, and the next vrserver
     # gives up on it ("failed to acquire SysMgrMutex"), so the headset shows an empty void.
-    alive 'vrserver|vrcompositor|vrstartup|vrdashboard|vrwebhelper' || rm -f /dev/shm/u*-ValveIPCSharedObj-SteamVR
+    attempts=0
+    while alive 'vrmonitor|vrstartup|vrdashboard|vrwebhelper'; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 30 ]; then
+            echo 'SteamVR helpers still stopping; preferences remain backed up' >&2
+            steam_ui_priority 0 || :
+            return 1
+        fi
+        sleep 0.1
+    done
+    alive 'vrserver|vrcompositor|vrmonitor|vrstartup|vrdashboard|vrwebhelper' || rm -f /dev/shm/u*-ValveIPCSharedObj-SteamVR
     unregister
-    quest_settings restore
+    restore_status=0
+    quest_settings restore || restore_status=1
     steam_ui_priority 0 || :
+    # The old observer owns a directory lock until its OpenVR shutdown has finished.
+    if [ -x /usr/local/bin/droiddeck-vrc-scene ] && ! flock -w 6 6 6<"$state"; then
+        echo 'VRChat scene observer still stopping' >&2
+        return 1
+    fi
+    return "$restore_status"
 }
 
 case "${1:-status}" in

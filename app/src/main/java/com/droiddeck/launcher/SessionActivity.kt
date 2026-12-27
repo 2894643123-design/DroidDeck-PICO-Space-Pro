@@ -1537,7 +1537,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
                                 PicoSessionChecks.enabled(context, "DD_PICO_FRAME_HEALTH=$target")
                         }
                         if (!allowed || id != SessionState.sessionId) break
-                        checkPicoPicture()
+                        checkPicoPicture(target == 250900L)
                     }
                 }
                 LaunchedEffect(AgentGuest.focusRevision, secondScreenDisplays.isNotEmpty(), drawerGameInventoryRevision) {
@@ -7048,8 +7048,10 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
     private fun zeroCopyActive(): Boolean =
         CompositorHost.isStarted && !SessionState.hdr && SessionPrefs.zeroCopy(this, SessionState.mode)
 
-    private fun checkPicoPicture() {
+    private fun checkPicoPicture(recheck: Boolean) {
         if (!BuildConfig.DEBUG) return
+        val session = SessionState.sessionId ?: return
+        val revision = AgentGuest.focusRevision
         withPictureFrame { done ->
             val tile = android.graphics.Bitmap.createBitmap(40, 24, android.graphics.Bitmap.Config.ARGB_8888)
             try {
@@ -7061,6 +7063,10 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
                             }.name
                         } else "UNAVAILABLE"
                         android.util.Log.i("DroidDeckPico", "Window sample $status")
+                        if (recheck && status == "DARK") uiHandler.post {
+                            if (session == SessionState.sessionId && revision == AgentGuest.focusRevision)
+                                checkPicoComposedPicture()
+                        }
                     } finally {
                         tile.recycle()
                         done()
@@ -7071,6 +7077,57 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
                 done()
             }
         }
+    }
+
+    private var lastPicoComposeMs = 0L
+
+    private fun checkPicoComposedPicture() {
+        if (!BuildConfig.DEBUG || !SessionState.running || !hasWindowFocus() || !composedOutputFree()) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastPicoComposeMs != 0L && now - lastPicoComposeMs < 10_000L) return
+        val session = SessionState.sessionId ?: return
+        val source = gameSource() ?: return
+        val revision = AgentGuest.focusRevision
+        fun valid() = !isDestroyed && !isFinishing && hasWindowFocus() && SessionState.running &&
+            session == SessionState.sessionId && revision == AgentGuest.focusRevision && source === gameSource()
+        lastPicoComposeMs = now
+        var held = true
+        fun release() {
+            if (!held) return
+            held = false
+            holdComposedOutput(false)
+        }
+        holdComposedOutput(true)
+        val timeout = Runnable {
+            if (held) {
+                release()
+                android.util.Log.i("DroidDeckPico", "Composed sample TIMEOUT")
+            }
+        }
+        if (!uiHandler.postDelayed(timeout, FREEZE_HOLD_MS)) return release()
+        val begin = Runnable {
+            if (!held || !valid()) {
+                release()
+                return@Runnable
+            }
+            copyGameRegion(null, 40, 24) { tile ->
+                try {
+                    if (held && valid()) {
+                        val status = if (tile == null) "UNAVAILABLE" else {
+                            PicoSessionChecks.picture(tile.width * tile.height) {
+                                tile.getPixel(it % tile.width, it / tile.width)
+                            }.name
+                        }
+                        android.util.Log.i("DroidDeckPico", "Composed sample $status")
+                    }
+                } finally {
+                    tile?.recycle()
+                    uiHandler.removeCallbacks(timeout)
+                    release()
+                }
+            }
+        }
+        if (!uiHandler.postDelayed(begin, FREEZE_COMPOSE_MS)) release()
     }
 
     private fun bitmapHasPicture(bitmap: android.graphics.Bitmap): Boolean {

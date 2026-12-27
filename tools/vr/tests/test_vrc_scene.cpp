@@ -30,8 +30,9 @@ static void history() {
     auto sample = window.sample(11, 11, rows, 6, 20, 21);
     CHECK(sample.frames == 2 && sample.monotonicNs == 21);
     CHECK(window.sample(11, 11, rows + 2, 7, 25, 26).frames == 4);
-    CHECK(!window.sample(11, 11, rows + 2, 7, 30, 32).frames);
-    CHECK(window.sample(11, 11, rows + 2, 8, 40, 43).frames == 1);
+    auto held = window.sample(11, 11, rows + 2, 7, 30, 32);
+    CHECK(held.frames == 4 && !held.advanced && held.monotonicNs == 26);
+    CHECK(window.sample(11, 11, rows + 2, 8, 40, 43).frames == 5);
     CHECK(!window.sample(11, 12, rows, 5, 45, 46).frames);
     CHECK(!window.sample(12, 12, rows, 8, 48, 49).frames);
     CHECK(window.sample(12, 12, rows, 10, 57, 60).frames == 1);
@@ -72,6 +73,25 @@ static void wrap() {
     CHECK(!window.sample(3, 3, rows, 5, 10, 11).frames);
 }
 
+static void expiry() {
+    Window w;
+    Frame f[] = {{1, 1, true}, {2, 2, true}, {3, 3, true}, {4, 4, true},
+                 {5, 5, false}, {6, 6, true}, {7, 7, true}};
+    CHECK(!w.sample(1, 1, f, 2, 5, 10).frames);
+    auto active = w.sample(1, 1, f, 5, 50, 100);
+    CHECK(active.advanced && active.frames == 2);
+    auto held = w.sample(1, 1, f, 5, 150, 200);
+    CHECK(!held.advanced && held.frames == 2 && held.monotonicNs == active.monotonicNs);
+    auto skipped = w.sample(1, 1, f, 6, MaxAgeNs + 98, MaxAgeNs + 99);
+    CHECK(!skipped.advanced && skipped.frames == 2 && skipped.monotonicNs == 100);
+    auto aged = w.sample(1, 1, f, 6, MaxAgeNs + 100, MaxAgeNs + 100);
+    CHECK(!aged.advanced && !aged.frames);
+    auto fresh = w.sample(1, 1, f, 7, MaxAgeNs + 110, MaxAgeNs + 111);
+    CHECK(fresh.advanced && fresh.frames == 1 && fresh.monotonicNs == MaxAgeNs + 111);
+    CHECK(!w.sample(1, 2, f, 7, MaxAgeNs + 115, MaxAgeNs + 116).frames);
+    CHECK(!w.sample(1, 1, f, 7, MaxAgeNs + 120, MaxAgeNs + 125).frames);
+}
+
 static void wire() {
     char buffer[MaxBytes];
     Signal s{3, 125000001};
@@ -85,6 +105,7 @@ static void wire() {
 }
 
 int main() {
+    expiry();
     identity();
     history();
     wrap();

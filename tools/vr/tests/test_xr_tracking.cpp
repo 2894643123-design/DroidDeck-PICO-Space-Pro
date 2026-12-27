@@ -28,8 +28,8 @@ static void testPicoControllerAlignment() {
     near(adjusted.orientation[2], -s * std::sin(.2617993878f));
     near(adjusted.orientation[3], s * std::cos(.2617993878f));
     const auto bounded = applyControllerAlignment(grip, {{5000,0,0,0,0,5000}});
-    near(bounded.position[0], 1.06f);
-    near(bounded.orientation[2], std::sin(.3054326191f));
+    near(bounded.position[0], 1.12f);
+    near(bounded.orientation[2], .5f);
     auto untracked = grip;
     untracked.flags = 7;
     adjusted = applyControllerAlignment(untracked, {{20,0,0,10,0,0}});
@@ -57,32 +57,40 @@ static void testPicoControllerAim() {
     const auto unchanged = droiddeck::pico::controllerAimFromGrip(invalid);
     assert(std::memcmp(&unchanged, &invalid, sizeof(invalid)) == 0);
 }
-static void testQuestModelAlignmentForPico() {
+static void testPicoGripIndependentOfAim() {
     using namespace droiddeck::pico;
-    for(int hand=0;hand<2;hand++) {
-        for(float yaw : {0.f,.7f}) {
-            DroidDeckXrPose grip{{0,std::sin(yaw*.5f),0,std::cos(yaw*.5f)},{.1f,1.2f,-.4f},15};
-            const auto target=controllerAimFromGrip(grip);
-            const auto model=questModelGripFromPico(grip,hand);
-            const AlignmentQuat q{model.orientation[0],model.orientation[1],model.orientation[2],model.orientation[3]};
-            const AlignmentQuat questP{hand==0?.016694f:-.016694f,-.02522f,.024687f,0.f};
-            const auto moved=multiply(multiply(q,questP),{-q.x,-q.y,-q.z,q.w});
-            assert(std::abs(model.position[0]+moved.x-target.position[0])<1e-5f);
-            assert(std::abs(model.position[1]+moved.y-target.position[1])<1e-5f);
-            assert(std::abs(model.position[2]+moved.z-target.position[2])<1e-5f);
-            const float n=std::hypot(-.320613f,.947210f);
-            const auto aim=multiply(q,{-.320613f/n,0.f,0.f,.947210f/n});
-            assert(std::abs(aim.x-target.orientation[0])<1e-5f);
-            assert(std::abs(aim.y-target.orientation[1])<1e-5f);
-            assert(std::abs(aim.z-target.orientation[2])<1e-5f);
-            assert(std::abs(aim.w-target.orientation[3])<1e-5f);
+    for (float yaw : {0.f, .7f, -1.4f, 3.14f}) {
+        const DroidDeckXrPose raw{{0, std::sin(yaw*.5f), 0, std::cos(yaw*.5f)}, {.1f, 1.2f, -.4f}, 15};
+        const auto grip = applyControllerAlignment(raw, {});
+        const auto aim = controllerAimFromGrip(grip);
+        assert(std::memcmp(&grip, &raw, sizeof(raw)) == 0);
+        const auto dx = aim.position[0] - raw.position[0], dy = aim.position[1] - raw.position[1];
+        const auto dz = aim.position[2] - raw.position[2];
+        assert(std::abs(dx*dx + dy*dy + dz*dz - (.0016f*.0016f + .0392f*.0392f + .0328f*.0328f)) < 1e-7f);
+        for (int mm : {-6, 0, 6}) {
+            const auto trim = applyControllerAlignment(raw, {{mm, 0, 0, mm, -mm, mm}});
+            const auto model = questOriginFromGrip(trim);
+            const auto &o = model.orientation;
+            const AlignmentQuat q{o[0], o[1], o[2], o[3]};
+            const auto pivot = multiply(multiply(q, {0, .003f, .097f, 0}), {-q.x,-q.y,-q.z,q.w});
+            const float angle = 5.037f * .00872664626f;
+            const auto rotation = multiply(q, {std::sin(angle), 0, 0, std::cos(angle)});
+            assert(std::abs(model.position[0] + pivot.x - trim.position[0]) < 1e-6f);
+            assert(std::abs(model.position[1] + pivot.y - trim.position[1]) < 1e-6f);
+            assert(std::abs(model.position[2] + pivot.z - trim.position[2]) < 1e-6f);
+            assert(std::abs(rotation.x - trim.orientation[0]) < 1e-6f);
+            assert(std::abs(rotation.y - trim.orientation[1]) < 1e-6f);
+            assert(std::abs(rotation.z - trim.orientation[2]) < 1e-6f);
+            assert(std::abs(rotation.w - trim.orientation[3]) < 1e-6f);
+            const auto ray = controllerAimFromGrip(trim);
+            assert(ray.flags == trim.flags);
         }
     }
 }
 int main(int argc, char **argv) {
     testPicoControllerAlignment();
     testPicoControllerAim();
-    testQuestModelAlignmentForPico();
+    testPicoGripIndependentOfAim();
     assert(XrTrackingFile::PoseTimeOffset(1010000000LL, 1000000000LL) == 0.01);
     assert(XrTrackingFile::PoseTimeOffset(990000000LL, 1000000000LL) == -0.01);
     assert(XrTrackingFile::PoseTimeOffset(0, 1000000000LL) == 0);

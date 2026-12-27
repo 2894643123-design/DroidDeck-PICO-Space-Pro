@@ -9,6 +9,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowBuild
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -25,6 +26,21 @@ class PicoHubTest {
         screen.onNodeWithText("选择本地安装包").assertExists()
         screen.onNodeWithText("扫描下载目录和应用目录").assertExists()
         screen.onNodeWithText("自动更新").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w411dp-h850dp-port")
+    fun spaceProPresetSavesBothControllersInOneClick() {
+        ShadowBuild.setManufacturer("ByteDance")
+        ShadowBuild.setModel("B3110")
+        screen.onNodeWithText("空间与手柄").performClick()
+        val preset = screen.onNodeWithText("PSP 预设")
+        preset.performScrollTo().assertIsDisplayed().assertIsNotSelected().performClick()
+        preset.assertIsSelected()
+        screen.onNodeWithText("PSP 预设已启用").assertExists()
+        org.junit.Assert.assertEquals(PicoControllerAlignment.psp, PicoControllerAlignment.read(screen.activity))
+        screen.onNodeWithText("原始握持点").performClick()
+        preset.assertIsNotSelected()
+        org.junit.Assert.assertArrayEquals(IntArray(12), PicoControllerAlignment.nativeValues(screen.activity))
     }
 
     @Test @Config(qualifiers = "zh-rCN-w1100dp-h720dp-land")

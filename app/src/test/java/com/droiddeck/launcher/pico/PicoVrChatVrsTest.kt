@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PicoVrChatVrsTest {
+    @Test fun diagnosticSwitchesIsolateShadingFromTrackingAndOtherOutputs() {
+        for (granted in listOf(false, true)) {
+            assertEquals(0, PicoVrChatVrs.Trial.OFF.flags(granted))
+            assertEquals(4096, PicoVrChatVrs.Trial.FIXED.flags(granted))
+            assertEquals(if (granted) 12288 else 0, PicoVrChatVrs.Trial.GAZE.flags(granted))
+        }
+    }
+
     @Test fun enabledByDefaultAndDoesNotSubstituteFixedForRevokedEyeAccess() {
         assertTrue(PicoVrChatVrs.DEFAULT_ENABLED)
         for (permission in listOf(false, true)) {

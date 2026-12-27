@@ -482,4 +482,54 @@ int main() {
     assert(!xrContext.input.values.count(0));
     puts("PASS: Galaxy XR Touch and tracked hands keep separate profiles across switches and release held input");
 
+    setenv("DD_PICO_MANAGED_BUS", "1", 1);
+    {
+        DroidDeckXrTracking packet{};
+        packet.period_ns = 11111111;
+        packet.eyes[0].width = 1296;
+        packet.eyes[0].height = 1200;
+        auto resume = [&](uint32_t active, int64_t age, bool pico) {
+            packet.active = active;
+            packet.sampled_ns = XrTrackingFile::Now() - age;
+            return routing.ResumePicoHandChannel(pico, XrTrackingFile::Fresh(packet), packet);
+        };
+        assert(!resume(DROIDDECK_ANDROID_XR_ACTIVE, 1600000000, true));
+        assert(!resume(DROIDDECK_ANDROID_XR_ACTIVE, 500000000, true));
+        assert(!resume(DROIDDECK_ANDROID_XR_ACTIVE, 0, false));
+        assert(!resume(DROIDDECK_XR_PICO_CONTROLLER_ACTIVE, 0, true));
+        assert(!resume(1, 0, true));
+        assert(!routing.HasAndroidXrInput());
+        assert(resume(DROIDDECK_ANDROID_XR_ACTIVE, 0, PicoSession()));
+        assert(routing.HasAndroidXrInput());
+        assert(!resume(DROIDDECK_ANDROID_XR_ACTIVE, 0, true));
+        assert(!resume(0, 0, true));
+        assert(routing.HasAndroidXrInput());
+    }
+    puts("PASS: only fresh PICO hand-channel tracking resumes input after a paused startup");
+    for (int side = 0; side < 2; ++side) {
+        const uint32_t id = 10 + side;
+        CardboardController pico(side == 1);
+        assert(pico.ConfigureAndroidXr(false));
+        assert(pico.Activate(id) == VRInitError_None);
+        assert(xrContext.properties.strings.at({id + 1, Prop_ControllerType_String}) == "oculus_touch");
+        assert(xrContext.properties.strings.at({id + 1, Prop_InputProfilePath_String}) == "{oculus}/input/touch_profile.json");
+        assert(xrContext.properties.strings.at({id + 1, Prop_RenderModelName_String}) ==
+               (side ? "oculus_quest_plus_controller_right" : "oculus_quest_plus_controller_left"));
+        DroidDeckXrHand hand{};
+        hand.active = 1;
+        hand.pose = {{0.f, .6f, 0.f, .8f}, {side ? .3f : -.3f, 1.35f, -.48f}, 15};
+        pico.UpdateXr(hand, 0);
+        const auto pose = pico.GetPose();
+        assert(pose.poseIsValid && pose.qRotation.y == hand.pose.orientation[1] && pose.qRotation.w == hand.pose.orientation[3]);
+        for (int axis = 0; axis < 3; ++axis) assert(pose.vecPosition[axis] == hand.pose.position[axis]);
+        hand.pose.flags = 7;
+        pico.UpdateXr(hand, 0);
+        assert(!pico.GetPose().poseIsValid);
+    }
+    CardboardController fingers(true);
+    assert(fingers.ConfigureAndroidXr(true));
+    assert(fingers.Activate(12) == VRInitError_None);
+    assert(xrContext.properties.strings.at({13, Prop_RenderModelName_String}) == "{droiddeck}droiddeck_hand_right_xr");
+    puts("PASS: PICO controllers preserve grip and Touch bindings with the hand channel open");
+
 }

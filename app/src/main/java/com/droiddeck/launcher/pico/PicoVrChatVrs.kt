@@ -21,14 +21,25 @@ internal object PicoVrChatVrs {
         else -> FIXED_FLAG or TRACKED_FLAG
     }
 
-    fun options(context: Context): Int {
+    enum class Trial(val tag: String) {
+        OFF("off"), FIXED("fixed"), GAZE("gaze");
+
+        fun flags(permission: Boolean) = selection(this != OFF, this == GAZE, permission)
+    }
+
+    fun trial(context: Context) = Trial.entries.firstOrNull {
+        PicoSessionChecks.enabled(context, "DD_PICO_VRC_VRS=${it.tag}")
+    }
+
+    fun options(context: Context, trial: Trial? = null): Int {
         if (!PicoFeatures.headset()) return 0
+        val permission = PicoFeatures.granted(context, PicoFeatures.EYES)
+        if (trial != null) return trial.flags(permission)
         val prefs = PicoFeatures.prefs(context)
-        val test = PicoSessionChecks.enabled(context, "DD_PICO_VRC_VRS=gaze")
         return selection(
-            test || prefs.getBoolean(ENABLED, DEFAULT_ENABLED),
-            test || prefs.getBoolean(GAZE, PicoFeatures.granted(context, PicoFeatures.EYES)),
-            PicoFeatures.granted(context, PicoFeatures.EYES)
+            prefs.getBoolean(ENABLED, DEFAULT_ENABLED),
+            prefs.getBoolean(GAZE, permission),
+            permission
         )
     }
 

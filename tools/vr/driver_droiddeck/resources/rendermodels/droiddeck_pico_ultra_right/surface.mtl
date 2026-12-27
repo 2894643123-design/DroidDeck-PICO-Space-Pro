@@ -1,21 +1,5 @@
 newmtl shell
-Ka .15 .15 .15
 Kd 1 1 1
-Ks .08 .08 .08
-Ns 8
+d 1.0
+illum 1
 map_Kd shell.png
-
-newmtl dark
-Ka .15 .15 .15
-Kd 1 1 1
-Ks .08 .08 .08
-Ns 8
-map_Kd dark.png
-
-newmtl accent
-Ka .15 .15 .15
-Kd 1 1 1
-Ks .08 .08 .08
-Ns 8
-map_Kd accent.png
-

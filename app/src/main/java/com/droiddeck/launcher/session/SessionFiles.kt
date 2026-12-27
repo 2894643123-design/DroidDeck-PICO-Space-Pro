@@ -273,8 +273,9 @@ object SessionFiles {
         }
         val picoControllerModels = listOf("left", "right").flatMap { side ->
             val name = "droiddeck_pico_ultra_$side"
-            listOf("$name.json", "body.obj", "cap.obj", "thumbstick.obj", "buttons.obj", "trigger.obj",
-                "squeeze.obj", "surface.mtl", "shell.png", "dark.png", "accent.png", "thumb.png")
+            val pieces = listOf("body", "cap", "thumbstick", "buttons", "trigger", "squeeze")
+            (pieces.flatMap { listOf("$it.obj", "$it.mtl") } +
+                listOf("$name.json", "$name.obj", "surface.mtl", "shell.png", "dark.png", "accent.png", "thumb.png"))
                 .map { "droiddeck/resources/rendermodels/$name/$it" }
         }
         val vr = (listOf(

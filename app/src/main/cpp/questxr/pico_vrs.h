@@ -7,7 +7,11 @@
 #include <string_view>
 
 namespace ddp::vrs {
-inline bool sceneActive(std::string_view input, uint64_t now) {
+inline bool sceneFresh(uint64_t timestamp, uint64_t now) {
+    return timestamp && now >= timestamp && now - timestamp < 500000000ULL;
+}
+
+inline bool sceneActive(std::string_view input, uint64_t now, uint64_t *acceptedNs = nullptr) {
     const auto token = [&](std::string_view text) {
         if (input.substr(0, text.size()) != text) return false;
         input.remove_prefix(text.size());
@@ -20,9 +24,11 @@ inline bool sceneActive(std::string_view input, uint64_t now) {
         return n > 0;
     };
     uint64_t frames, timestamp;
-    return token(R"({"valid":true,"frames":)") && number(frames) &&
+    const bool valid = token(R"({"valid":true,"frames":)") && number(frames) &&
         token(R"(,"monotonicNs":)") && number(timestamp) && token("}") &&
-        (input.empty() || input == "\n") && now >= timestamp && now - timestamp <= 500000000ULL;
+        (input.empty() || input == "\n") && sceneFresh(timestamp, now);
+    if (acceptedNs) *acceptedNs = valid ? timestamp : 0;
+    return valid;
 }
 
 struct Region {

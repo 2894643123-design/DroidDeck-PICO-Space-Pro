@@ -16,6 +16,20 @@ static void check(float aspect, uint32_t selected, uint32_t panel, uint32_t w, u
 }
 
 int main() {
+    using droiddeck::FixedWsiDisplay;
+    const auto fixed = FixedWsiDisplay("questwsi", "2592x1200@72");
+    if (fixed.width != 2592 || fixed.height != 1200 || fixed.hz != 72) std::abort();
+    const auto displayTarget = droiddeck::XrRenderTarget(fixed.width / 2, fixed.height, droiddeck::PicoRenderPreset::Low);
+    if (displayTarget.width != 1280 || displayTarget.height != 1200) std::abort();
+    if (FixedWsiDisplay("questwsi", "5184x2400@90").hz != 90 ||
+        FixedWsiDisplay("questwsi", "3360x1760@120").width != 3360 ||
+        FixedWsiDisplay("questframes", "2592x1200@72").width || FixedWsiDisplay(nullptr, "2592x1200@72").width ||
+        FixedWsiDisplay("questwsi", nullptr).width) std::abort();
+    for (const char *bad : {"", "0x1200@72", "2593x1200@72", "2592x0@72", "2592x1200@0",
+                           "8194x512@90", "2048x4097@90", "8192x4096@90", "2592x1200@19",
+                           "2592x1200@1001", "4294969888x1200@72", "2592x1200", "2592@1200x72",
+                           "2592x1200@72extra", " 2592x1200@72", "2592x1200@+72", "2592x1200@72\n"})
+        if (FixedWsiDisplay("questwsi", bad).width) std::abort();
     static_assert(ddp::peripheralExtent(2592, 2) == 1296);
     static_assert(ddp::peripheralExtent(2592, 3) == 864);
     static_assert(ddp::peripheralExtent(2400, 3) == 800);
@@ -54,6 +68,8 @@ int main() {
         smaller.width != 1500 || smaller.height != 1400 ||
         low.width != 1280 || low.height != 1200 || small.width != 800 || small.height != 750 ||
         PicoRenderToken("1280x1200\nextra") != PicoRenderPreset::Native ||
+        PicoRenderToken("light-1280x1200\n") != PicoRenderPreset::Low ||
+        PicoRenderToken("light-1280x1200\nx") != PicoRenderPreset::Native ||
         PicoRenderToken("") != PicoRenderPreset::Native ||
         PicoRenderToken("1920x1800\nextra") != PicoRenderPreset::Native ||
         PicoRenderToken("1600x1500") != PicoRenderPreset::Native ||

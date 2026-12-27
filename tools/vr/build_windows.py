@@ -39,8 +39,9 @@ HAND_MODELS |= {f'droiddeck/resources/rendermodels/droiddeck_hand_{side}_xr/droi
 PICO_MODELS = {
     f'droiddeck/resources/rendermodels/droiddeck_pico_ultra_{side}/{name}'
     for side in ('left', 'right')
-    for name in (f'droiddeck_pico_ultra_{side}.json', 'body.obj', 'cap.obj', 'thumbstick.obj',
-                 'buttons.obj', 'trigger.obj', 'squeeze.obj', 'surface.mtl',
+    for name in (f'droiddeck_pico_ultra_{side}.json', f'droiddeck_pico_ultra_{side}.obj',
+                 'body.obj', 'cap.obj', 'thumbstick.obj', 'buttons.obj', 'trigger.obj', 'squeeze.obj',
+                 'body.mtl', 'cap.mtl', 'thumbstick.mtl', 'buttons.mtl', 'trigger.mtl', 'squeeze.mtl', 'surface.mtl',
                  'shell.png', 'dark.png', 'accent.png', 'thumb.png')
 }
 OUTPUTS = LIBRARIES | CONFIGS.keys() | EXECUTABLES | HAND_MODELS | PICO_MODELS

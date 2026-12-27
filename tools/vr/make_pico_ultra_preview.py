@@ -51,10 +51,12 @@ def combine(parts):
 
 def obj(path, part, mesh, material):
     vertices, faces = mesh
+    library = "surface.mtl" if part.startswith("droiddeck_pico_ultra_") else path.stem + ".mtl"
     out = ["# SPDX-License-Identifier: CC0-1.0", "# Original stylized mesh; units metres.",
-           "mtllib surface.mtl", "o " + part, "usemtl " + material]
+           "mtllib " + library, "o " + part]
     out += ["v %.6f %.6f %.6f" % v for v in vertices]
-    out += ["vt .5 .5" for v in vertices]  # Uniform diffuse maps; valid UV for every vertex.
+    out += ["vt .1 .1", "vt .9 .1", "vt .1 .9"]
+    face_lines = []
     for i, (ia, ib, ic) in enumerate(faces):
         a, b, c = vertices[ia], vertices[ib], vertices[ic]
         d = tuple(b[j]-a[j] for j in range(3))
@@ -63,8 +65,11 @@ def obj(path, part, mesh, material):
         length = math.sqrt(sum(v*v for v in n))
         assert length > 1.e-9
         out.append("vn %.6f %.6f %.6f" % tuple(v/length for v in n))
-        out.append("f " + " ".join(f"{j+1}/{j+1}/{i+1}" for j in (ia, ib, ic)))
+        face_lines.append("f " + " ".join(f"{j+1}/{uv}/{i+1}" for uv,j in enumerate((ia,ib,ic),1)))
+    out += ["usemtl " + material] + face_lines
     path.write_text("\n".join(out) + "\n", encoding="ascii", newline="\n")
+    path.with_name(library).write_text(f"newmtl {material}\nKd 1 1 1\nd 1.0\nillum 1\nmap_Kd {material}.png\n",
+        encoding="ascii", newline="\n")
 
 
 def shape(side):
@@ -98,16 +103,16 @@ def shape(side):
 def model(out, side):
     name = "droiddeck_pico_ultra_" + side
     folder = out / name
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     models = shape(side)
     for part, (mesh, color) in models.items():
         obj(folder / (part + ".obj"), part, mesh, color)
     palette = {"shell": (218, 225, 234), "dark": (35, 43, 55), "accent": (67, 126, 143)}
-    materials = "\n".join(f"newmtl {k}\nKa .15 .15 .15\nKd 1 1 1\nKs .08 .08 .08\nNs 8\nmap_Kd {k}.png\n"
-                          for k in palette)
-    (folder/"surface.mtl").write_text(materials + "\n", encoding="ascii", newline="\n")
+    # Parent-name fallback for clients loading the entire model directly.
+    # A single diffuse atlas color avoids optional multi-material parsing.
+    obj(folder / (name+".obj"), name, combine([item[0] for item in models.values()]), "shell")
     for k, color in palette.items():
-        png(folder/(k+".png"), 4, 4, lambda *_: color)
+        png(folder/(k+".png"), 32, 32, lambda *_: color)
     mirror = 1 if side == "right" else -1
     def oval(x,y,cx,cy,rx,ry):
         return ((x-cx)/rx)**2 + ((y-cy)/ry)**2 <= 1
@@ -142,7 +147,7 @@ def validate(out):
         assert abs(math.sin(half)-QX/norm)<1e-6 and abs(math.cos(half)-QW/norm)<1e-6
         assert c["grip"]["component_local"]["origin"] == [0,0,0]
         assert (folder/cfg["thumbnail"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
-        for part in c.values():
+        for part in list(c.values()) + [{"filename":name+".obj"}]:
             file=part.get("filename")
             if not file:
                 continue
@@ -153,6 +158,34 @@ def validate(out):
             assert all(all(math.isfinite(k) and abs(k)<.095 for k in point) for point in v)
             assert all(len(f)==3 and all(1<=int(i.split("/")[0])<=len(v) for i in f) for f in faces)
             assert sum(line.startswith("o ") for line in lines)==1
+            assert sum(line.startswith("usemtl ") for line in lines)==1
+            assert sum(line.startswith("vn ") for line in lines)==len(faces)
+            assert all([int(s.split("/")[1]) for s in face]==[1,2,3] for face in faces)
+            first_face=next(i for i,line in enumerate(lines) if line.startswith("f "))
+            assert max(i for i,line in enumerate(lines) if line.startswith("vn "))<first_face
+            mtl=folder/next(line.split()[1] for line in lines if line.startswith("mtllib "))
+            material=next(line.split()[1] for line in lines if line.startswith("usemtl "))
+            mtl_text=mtl.read_text().splitlines()
+            assert ("newmtl "+material) in mtl_text and "d 1.0" in mtl_text
+            tex=folder/next(line.split()[1] for line in mtl_text if line.startswith("map_Kd "))
+            assert tex.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+            # Verify all closed components wind outward (positive signed volume).
+            parent=list(range(len(v)))
+            def root(i):
+                while parent[i]!=i:
+                    i=parent[i]
+                return i
+            triangles=[tuple(int(x.split("/")[0])-1 for x in f) for f in faces]
+            for a,b,c_ in triangles:
+                parent[root(b)]=root(a)
+                parent[root(c_)]=root(a)
+            volumes={}
+            for i,j,k in triangles:
+                a,b,c_=(v[n] for n in (i,j,k))
+                signed=sum(a[d]*(b[(d+1)%3]*c_[(d+2)%3]-b[(d+2)%3]*c_[(d+1)%3]) for d in range(3))
+                r=root(i)
+                volumes[r]=volumes.get(r,0.)+signed
+            assert len(volumes)>0 and all(vol>1e-10 for vol in volumes.values()), (file,volumes)
         coords=[tuple(map(float,line.split()[1:])) for line in (folder/"body.obj").read_text().splitlines()
                 if line.startswith("v ")]
         assert all(min(v[i] for v in coords)<0<max(v[i] for v in coords) for i in range(3))

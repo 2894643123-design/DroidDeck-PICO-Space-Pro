@@ -1,7 +1,10 @@
 #include "openvr.h"
 #include "vrc_scene_signal.h"
 #include "vrc_scene_perf.h"
+#include "vrc_scene_history.h"
+#include "vrc_scene_trial.h"
 
+#include <cstdlib>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <initializer_list>
@@ -19,6 +22,8 @@ constexpr char Staging[] = ".vrc-scene.tmp";
 constexpr char PerfMarker[] = "/run/droiddeck/droiddeck-vrc-perf";
 constexpr char PerfFile[] = "vrc-perf.json";
 constexpr char PerfStaging[] = ".vrc-perf.tmp";
+constexpr char TrialFile[] = "vrc-trial.json";
+constexpr char TrialStaging[] = ".vrc-trial.tmp";
 constexpr char Library[] = "/opt/steamvr/bin/linuxarm64/libopenvr_api.so";
 
 volatile sig_atomic_t stopping = 0;
@@ -38,6 +43,8 @@ struct Output {
     bool sentInvalid = false;
     bool perfEnabled = false;
     bool haveReport = false;
+    bool comparing = false;
+    Trial trial{};
     struct stat perfMarker{};
 
     bool acquire() {
@@ -69,6 +76,7 @@ struct Output {
 
     bool writeSignal(const Signal &signal) {
         if (!signal.monotonicNs) return false;
+        if (signal.frames && !signal.advanced) return true;
         if (!signal.frames && sentInvalid) return true;
         char buffer[MaxBytes];
         if (!publish(Staging, File, buffer, signal.encode(buffer))) return false;
@@ -90,6 +98,17 @@ struct Output {
             s.st_ctim.tv_nsec != perfMarker.st_ctim.tv_nsec))) {
             discardReport(perf);
             perfMarker = s;
+            comparing = false;
+            trial = {};
+            unlinkat(dir, TrialFile, 0);
+            if (enabled && s.st_size == 6) {
+                const int fd = open(PerfMarker, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+                if (fd >= 0) {
+                    char contents[6];
+                    comparing = read(fd, contents, sizeof contents) == 6 && !std::memcmp(contents, "trial\n", 6);
+                    close(fd);
+                }
+            }
         }
         perfEnabled = enabled;
         return enabled;
@@ -104,6 +123,8 @@ struct Output {
 
     void clear() const {
         if (locked) {
+            unlinkat(dir, TrialFile, 0);
+            unlinkat(dir, TrialStaging, 0);
             unlinkat(dir, File, 0);
             unlinkat(dir, Staging, 0);
             unlinkat(dir, PerfFile, 0);
@@ -186,14 +207,13 @@ struct Runtime {
                        key, true, overlay->IsDashboardVisible()) ? pid : 0;
     }
 
-    Signal read(Window &window, Performance *perf, Outcome &result) const {
+    Signal read(Window &window, FrameHistory &history, Performance *perf, Outcome &result, Trial *trial) const {
         const auto start = now();
         if (!steady()) return window.reset(now());
         const auto before = target();
         if (!before) return window.reset(now());
         vr::Compositor_FrameTiming rows[BatchSize]{};
-        rows[0].m_nSize = sizeof(rows[0]);
-        const unsigned count = compositor->GetFrameTimings(rows, BatchSize);
+        const auto count = history.read(*compositor, rows);
         if (count < 2 || count > BatchSize) return window.reset(now());
         Frame frames[BatchSize];
         for (unsigned i = 0; i < count; ++i) {
@@ -202,33 +222,27 @@ struct Runtime {
         }
         Counters counters{};
         uint64_t sampleNs = 0;
-        if (perf && !compositor->IsCurrentSceneFocusAppLoading()) {
+        const bool loading = perf && compositor->IsCurrentSceneFocusAppLoading();
+        if (perf && (!loading || trial)) {
             compositor->GetCumulativeStats(&counters, sizeof(counters));
             sampleNs = now();
         }
         const auto after = target();
         if (!steady()) return window.reset(now());
         const auto signal = window.sample(before, after, frames, count, start, now());
-        if (perf && sampleNs && signal.frames)
-            result = perf->observe(before, rows, count, counters, sampleNs);
+        if (trial && after == before && sampleNs > start && sampleNs-start < MaxAgeNs/2)
+            trial->observe(before, sampleNs, loading, counters);
+        if (perf && !loading && sampleNs && signal.frames)
+            result = perf->observe(before, rows, count, counters, sampleNs, signal.advanced);
         return signal;
     }
 };
 
-}
-
-int main(int argc, char **) {
-    if (argc != 1) return 1;
-    struct sigaction action{};
-    action.sa_handler = interrupt;
-    sigemptyset(&action.sa_mask);
-    for (int sig : {SIGTERM, SIGINT, SIGHUP}) sigaction(sig, &action, nullptr);
-    alarm(5);
+int observe(Output &output) {
     Runtime runtime;
-    Output output;
-    if (!output.acquire()) return 2;
     if (!runtime.connect()) return 3;
     Window window;
+    FrameHistory history;
     Performance perf;
     const timespec period{0, 125000000};
     while (output.active()) {
@@ -236,11 +250,50 @@ int main(int argc, char **) {
         alarm(2);
         const bool enabled = output.requested(perf);
         Outcome result = Outcome::Discard;
-        Signal value = runtime.read(window, enabled ? &perf : nullptr, result);
+        Trial *trial = enabled && output.comparing ? &output.trial : nullptr;
+        const auto previous = trial ? trial->ticks : 0;
+        const auto owner = trial ? trial->owner : 0;
+        Signal value = runtime.read(window, history, enabled ? &perf : nullptr, result, trial);
+        if (!value.frames) history.reset();
         if (!output.active()) break;
         if (!output.writeSignal(value)) return 4;
+        if (trial) {
+            if (previous == trial->ticks && owner == trial->owner) trial->gap();
+            else {
+                char summary[Trial::Capacity];
+                output.publish(TrialStaging, TrialFile, summary, trial->encode(summary));
+            }
+        }
         if (enabled) output.updateReport(perf, result);
         nanosleep(&period, nullptr);
     }
     return 0;
+}
+
+}
+
+int main(int argc, char **) {
+    if (argc != 1) return 1;
+    unsigned attempts = 1;
+    if (const auto value = std::getenv("DD_VRC_SCENE_ATTEMPTS")) {
+        char *end = nullptr;
+        const auto limit = std::strtoul(value, &end, 10);
+        if (*end || !limit || limit > 60) return 1;
+        attempts = static_cast<unsigned>(limit);
+    }
+    struct sigaction action{};
+    action.sa_handler = interrupt;
+    sigemptyset(&action.sa_mask);
+    for (int sig : {SIGTERM, SIGINT, SIGHUP}) sigaction(sig, &action, nullptr);
+    alarm(5);
+    Output output;
+    if (!output.acquire()) return 2;
+    const timespec delay{1, 0};
+    for (unsigned tries = 0; tries < attempts && output.active(); ++tries) {
+        alarm(5);
+        const int rc = observe(output);
+        if (rc != 3 || tries + 1 == attempts || !output.active()) return rc;
+        nanosleep(&delay, nullptr);
+    }
+    return 3;
 }

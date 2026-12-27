@@ -2,13 +2,38 @@
 #define DROIDDECK_RENDER_TARGET_H
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <string_view>
+#include "xr_frame.h"
 
 namespace droiddeck {
 
 struct RenderTargetSize { uint32_t width, height; };
+
+struct WsiDisplay { uint32_t width{}, height{}, hz{}; };
+
+// vrcompositor fixes this mode before the HMD activates. Tracking may pause in between.
+inline WsiDisplay FixedWsiDisplay(const char *presentation, const char *mode) {
+    if (!presentation || std::string_view(presentation) != "questwsi" || !mode) return {};
+    const std::string_view text(mode);
+    const auto x = text.find('x'), at = text.find('@');
+    if (x >= at || at == text.npos) return {};
+    const auto number = [](std::string_view field) -> uint32_t {
+        if (field.empty() || field.front() == '0') return 0;
+        uint32_t n{};
+        const auto end = field.data() + field.size();
+        const auto result = std::from_chars(field.data(), end, n);
+        return result.ec == std::errc{} && result.ptr == end ? n : 0;
+    };
+    const WsiDisplay d{number(text.substr(0, x)), number(text.substr(x + 1, at - x - 1)),
+                       number(text.substr(at + 1))};
+    if (!d.width || (d.width & 1) || d.width > 8192 || !d.height || d.height > 4096 ||
+        uint64_t(d.width) * d.height * 4 > DROIDDECK_XR_FRAME_MAX_BYTES || d.hz < 20 || d.hz > 1000)
+        return {};
+    return d;
+}
 
 // Kept separate from the physical output/viewport and independent of tracking input mode.
 enum class PicoRenderPreset { Native, Balanced, Performance, Low };
@@ -16,7 +41,7 @@ enum class PicoRenderPreset { Native, Balanced, Performance, Low };
 inline PicoRenderPreset PicoRenderToken(std::string_view token) {
     if (token == "1920x1800\n") return PicoRenderPreset::Balanced;
     if (token == "1600x1500\n") return PicoRenderPreset::Performance;
-    if (token == "1280x1200\n") return PicoRenderPreset::Low;
+    if (token == "1280x1200\n" || token == "light-1280x1200\n") return PicoRenderPreset::Low;
     return PicoRenderPreset::Native;
 }
 

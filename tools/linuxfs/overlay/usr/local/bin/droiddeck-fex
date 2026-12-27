@@ -819,9 +819,117 @@ def pico_game_graphics(env, app, command, proton):
     return {}
 
 
+def pico_isaac_flags(root, parts):
+    nofollow = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    fd = os.open(root, nofollow | os.O_DIRECTORY)
+    try:
+        for name in parts[:-1]:
+            child = os.open(name, nofollow | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        file = os.open(parts[-1], nofollow, dir_fd=fd)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        info = os.fstat(file)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return None
+        data = os.read(file, 65536)
+        if info.st_size > len(data):
+            os.lseek(file, max(len(data), info.st_size - 65536), os.SEEK_SET)
+            data += b"\n" + os.read(file, 65536)
+        return pico_isaac_markers(data)
+    finally:
+        os.close(file)
+
+
+def pico_isaac_markers(data):
+    checks = (
+        ("glx-bad-config", (b"glxbadfbconfig", b"glx_bad_fb_config")),
+        ("bad-drawable", (b"baddrawable", b"glxbaddrawable")),
+        ("missing-dll", (b"err:module:import_dll", b"status_dll_not_found", b"c0000135")),
+        ("bad-image", (b"c000007b", b"status_invalid_image_format")),
+        ("unhandled", (b"unhandled exception", b"unhandled page fault")),
+        ("steam-init-error", (b"steamapi_init() failed", b"steamapi_init failed")),
+        ("wine-gl-error", (b"err:wgl:", b"err:opengl:", b"err:x11drv:")),
+        ("gl", (b"opengl", b"gl_renderer", b"gl_version")),
+        ("shader", (b"shader",)),
+        ("intro", (b"intro",)),
+        ("menu", (b"main menu", b"mainmenu")),
+    )
+    data = data.lower()
+    return ",".join(key for key, terms in checks if any(word in data for word in terms)) or "present"
+
+
+def pico_isaac_report(root, start, rc):
+    try:
+        game = None
+        base = ("pfx", "drive_c", "users", "steamuser", "Documents", "My Games")
+        for title in ("Binding of Isaac ", "The Binding of Isaac "):
+            for edition in ("Repentance+", "Repentance", "Afterbirth+", "Afterbirth", "Rebirth"):
+                game = pico_isaac_flags(root, base + (title + edition, "log.txt"))
+                if game is not None:
+                    break
+            if game is not None:
+                break
+        proton = pico_isaac_flags(root, ("dd-logs", "steam-250900.log"))
+        if proton is None:
+            proton = pico_isaac_flags(root, ("dd-logs", "steam-proton.log"))
+        elapsed = int(time.monotonic() - start)
+        say("PICO: Isaac elapsed=%ds rc=%s game=%s proton=%s" %
+            (elapsed, "running" if rc is None else str(rc), game or "absent", proton or "absent"))
+    except OSError:
+        say("PICO: Isaac stage unavailable")
+
+
+def pico_isaac_launch(command, child, prefix):
+    trace = child.pop("DD_PICO_ISAAC_TRACE", "")
+    if trace not in ("basic", "proton"):
+        return subprocess.call(command, env=child)
+    child.pop("DD_DEBUG_DIR", None)
+    child["DD_GAME_LOGS"] = "0"
+    child["PROTON_LOG"] = "0"
+    child["WINEDEBUG"] = "-all"
+    nested = command[:1] == [sys.executable]
+    extra = len(command) - (6 if nested else 3)
+    if nested:
+        child["DD_PICO_ISAAC_PRIVATE"] = prefix
+    child.pop("PROTON_LOG_DIR", None)
+    child.pop("PROTON_CRASH_REPORT_DIR", None)
+    if trace == "proton" and child.get("SteamGameId") == "250900" and not extra:
+        folder = os.path.join(prefix, "dd-logs")
+        os.mkdir(folder, 0o700)
+        child.update(PROTON_LOG="1", PROTON_LOG_DIR=folder, PROTON_CRASH_REPORT_DIR=folder,
+                     WINEDEBUG="-all,err+all", DXVK_LOG_PATH=folder)
+    say("PICO: Isaac temporary launch extraArgs=%d protonLog=%s" % (extra, child["PROTON_LOG"]))
+    start = time.monotonic()
+    with subprocess.Popen(command, env=child) as process:
+        for delay in (15, 20, 30, 30):
+            try:
+                rc = process.wait(timeout=delay)
+                break
+            except subprocess.TimeoutExpired:
+                pico_isaac_report(prefix, start, None)
+        else:
+            rc = process.wait()
+        pico_isaac_report(prefix, start, rc)
+        return rc
+
+
+def pico_isaac_private(env, proton):
+    path = env.get("DD_PICO_ISAAC_PRIVATE", "")
+    return bool(path and re.fullmatch(r"/tmp/dd-isaac-[a-z0-9_]{8}", path) and
+                env.get("STEAM_COMPAT_DATA_PATH") == path and env.get("SteamAppId") == "250900" and
+                proton and len(proton) >= 3 and proton[1] == "waitforexitandrun" and
+                os.path.basename(proton[2].replace("\\", "/")).lower() == "isaac-ng.exe")
+
+
 def pico_isaac_probe(env, args):
     mode = env.get("DD_PICO_ISAAC_RENDERER")
-    if mode not in ("arm64-test", "arm64-window-test", "wow64-test", "x86-test") or len(args) < 3:
+    if mode not in ("arm64-test", "arm64-window-test", "wow64-test", "x86-test",
+                    "wow64-egl-test", "x86-egl-test") or len(args) < 3:
         return None
     if args[1] != "waitforexitandrun" or env.get("SteamAppId") != "250900":
         return None
@@ -841,12 +949,14 @@ def pico_isaac_probe(env, args):
         child.pop("COPYPREFIX", None)
         child["STEAM_COMPAT_DATA_PATH"] = prefix
         if not arm:
-            child["PROTON_USE_WOW64"] = "1" if mode == "wow64-test" else "0"
-            return subprocess.call([sys.executable, os.path.abspath(__file__), "proton", *args], env=child)
+            child["PROTON_USE_WOW64"] = "1" if mode in ("wow64-test", "wow64-egl-test") else "0"
+            if mode in ("wow64-egl-test", "x86-egl-test"):
+                child["WINE_USE_EGL"] = "1"
+            return pico_isaac_launch([sys.executable, os.path.abspath(__file__), "proton", *args], child, prefix)
         if mode == "arm64-window-test":
             child["WINE_DISABLE_OPENGL_FULLSCREEN_HACK"] = "1"
         child["STEAM_COMPAT_TOOL_PATHS"] = directory
-        return subprocess.call([wrapper, *args[1:]], env=child)
+        return pico_isaac_launch([wrapper, *args[1:]], child, prefix)
 
 
 def game_environment(env, command, proton=None):
@@ -870,7 +980,19 @@ def game_environment(env, command, proton=None):
                 config = json.load(source)
         except FileNotFoundError:
             config = {"version": 1}
+        original = env
         env = game_env["apply_config"](env, config, str(app), fixes)
+        if pico_isaac_private(original, proton):
+            for key in ("WINEPREFIX", "COPYPREFIX", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_TOOL_PATHS",
+                        "PROTON_USE_WOW64", "DD_DEBUG_DIR", "DD_GAME_LOGS", "WINEDEBUG", "PROTON_LOG",
+                        "PROTON_LOG_DIR", "PROTON_CRASH_REPORT_DIR", "DXVK_LOG_PATH"):
+                if key in original:
+                    env[key] = original[key]
+                else:
+                    env.pop(key, None)
+            if original.get("WINE_USE_EGL") == "1":
+                env["WINE_USE_EGL"] = "1"
+            env.pop("DD_PICO_ISAAC_PRIVATE", None)
         if proton and len(proton) > 2 and proton[1] == "waitforexitandrun":
             note = game_env["mono_code_tracking"](game.exe, env)
             if note:

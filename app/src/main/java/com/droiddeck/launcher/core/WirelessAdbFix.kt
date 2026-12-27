@@ -284,6 +284,24 @@ object WirelessAdbFix {
 
     fun hasSavedPairing(context: Context): Boolean = savedConnection(context.applicationContext) != null
 
+    internal fun <T> withPairedLoopback(context: Context, connectPort: Int?, block: ((String) -> String) -> T): T {
+        val app = context.applicationContext
+        val saved = checkNotNull(savedConnection(app))
+        check(saved.host == LOOPBACK)
+        val port = checkNotNull(connectPort ?: tlsPortProperty() ?: saved.port)
+        require(port in 1..65535)
+        loadOrCreateIdentity(app)
+        return Kadb.create(LOOPBACK, port, 2_000, 5_000).use { adb ->
+            check(adb.shell("true").exitCode == 0)
+            if (port != saved.port) saveConnection(app, LOOPBACK, port)
+            block { command ->
+                val result = adb.shell(command)
+                check(result.exitCode == 0)
+                result.output.trim()
+            }
+        }
+    }
+
     fun savedPairingIsLocal(context: Context): Boolean = savedConnection(context.applicationContext)?.host
         ?.let { host ->
             // Unlike isLocalAddress, an address that cannot be matched to this device's own counts as remote.

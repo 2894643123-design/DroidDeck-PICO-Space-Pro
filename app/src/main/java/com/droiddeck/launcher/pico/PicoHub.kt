@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.droiddeck.launcher.BuildConfig
 import com.droiddeck.launcher.core.PhantomProcessLimit
 import com.droiddeck.launcher.core.PhantomProcessStatus
+import com.droiddeck.launcher.core.WirelessAdbFix
 import com.droiddeck.launcher.session.Onboarding
 import com.droiddeck.launcher.session.SessionPhase
 import com.droiddeck.launcher.session.SessionPrefs
@@ -261,7 +262,6 @@ private fun StartPage(host: PicoHubActivity, f: DeviceFacts, wide: Boolean, enab
             confirmButton = { TextButton(onClick = { endSessionId = null; host.endPicoSession(expectedId) }) { Text("结束会话") } },
             dismissButton = { TextButton(onClick = { endSessionId = null }) { Text("取消") } })
     }
-    ChildProcessCard(host, f)
     Box(Modifier.fillMaxWidth().clip(Block).background(Brush.horizontalGradient(listOf(
         Color(0xff173556), Color(0xff175175), Color(0xff14616a))))) {
         if (wide) Canvas(Modifier.matchParentSize()) {
@@ -306,6 +306,7 @@ private fun StartPage(host: PicoHubActivity, f: DeviceFacts, wide: Boolean, enab
                 Launch("安装组件",Icons.Rounded.FolderOpen,true,enabled,Modifier.fillMaxWidth()) { go(1) }
         }
     }
+    ChildProcessCard(host, f)
     Group("头显麦克风", Icons.Rounded.Mic) {
         val granted = PicoFeatures.granted(host, android.Manifest.permission.RECORD_AUDIO)
         val micEnabled = SessionPrefs.micEnabled(host)
@@ -395,8 +396,122 @@ private fun ChildProcessCard(host: PicoHubActivity, f: DeviceFacts) {
                 Note("3. 返回此页会自动重查。一直留在此页的话，点击下方重查。")
             }
         }
+        if (PicoProcessBudget.supported) {
+            val budget by PicoProcessBudget.status.collectAsState()
+            if (budget.message.isNotBlank()) Note(budget.message, if (budget.pending) Hint else Sea)
+            Note("在「组件安装」页可为下次 Steam 会话选择临时 64。")
+        }
         TextButton(onClick = host::refreshFacts) { Text("重新检查") }
     }
+}
+
+@Composable
+private fun ProcessBudgetControls(host: PicoHubActivity, allowed: Boolean) {
+    val state by PicoProcessBudget.status.collectAsState()
+    val scope = rememberCoroutineScope()
+    var dialog by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val title = when {
+        state.pending -> "待恢复原值"
+        state.active -> "本次已核验 64"
+        state.armed -> "下次 Steam 临时 64"
+        else -> "沿用系统设置"
+    }
+    StateLine("子进程上限", title, !state.pending)
+    if (state.message.isNotBlank()) Note(state.message, if (state.pending) Hint else Dim)
+    if (!state.active && state.reading != null) Note("上次读取的系统上限为 " + state.reading!!.effective)
+    if (!allowed || busy) {
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
+    }
+    if (state.pending) {
+        Launch("连接并恢复原值", Icons.Rounded.Undo, main = true, modifier = Modifier.fillMaxWidth()) { dialog = true }
+    } else {
+        Choices("仅影响下一次从 DD 启动的 Steam 会话", listOf(0 to "系统原值", 1 to "临时 64"),
+            if (state.armed) 1 else 0) { choice ->
+            if (choice == 1) dialog = true
+            else if (state.armed) scope.launch {
+                busy = true
+                try { withContext(Dispatchers.IO) { PicoProcessBudget.select(host, false) } }
+                finally { busy = false }
+            }
+        }
+    }
+    if (!dialog) return
+    val restoring = remember { state.pending }
+    var connect by remember { mutableStateOf("") }
+    var pairing by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var pair by remember { mutableStateOf(false) }
+    var desktop by remember { mutableStateOf(false) }
+    val port = connect.toIntOrNull()?.takeIf { it in 1..65535 }
+    val pairPort = pairing.toIntOrNull()?.takeIf { it in 1..65535 }
+    fun validInput(s: String, length: Int) = s.length <= length && s.all { it in '0'..'9' }
+    AlertDialog(
+        onDismissRequest = { dialog = false },
+        containerColor = Panel, titleContentColor = Ice,
+        title = { Text(if (restoring) "恢复原来的子进程上限" else "下次临时使用 64") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Note("需要本机已授权的无线调试或 USB 电脑。只调整系统上限，保留进程监控。")
+                Note("会影响头显上的所有应用，可能增加内存占用和耗电。退出 Steam 后自动尝试恢复。断连或异常退出后请回到此页确认。", Hint)
+                if (desktop) {
+                    Note("电脑连接头显，在已配置 DroidDeck 控制工具的源码目录执行下方命令。按电脑提示启动游戏，保持 USB 连接和终端开启。", Ice)
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Note("python tools/pico/process_budget.py next-session", Sea)
+                    }
+                    Note("USB 工具独立核验和恢复，只能恢复由这台电脑保存的原值。本机配对改动请用本机配对恢复。")
+                } else {
+                    Note("只连接这台头显。已配对时可以留空连接端口，若端口变化请填写无线调试主页的端口。")
+                    OutlinedTextField(connect, { if (validInput(it,5)) connect = it },
+                        label = { Text("连接端口") }, singleLine = true)
+                    TextButton(onClick = { pair = !pair; pairing = ""; code = "" }) {
+                        Text(if (pair) "使用已有配对" else "首次配对或重新配对")
+                    }
+                    if (pair) {
+                        Note("在本机无线调试中选择使用配对码配对。连接端口和配对端口通常不同。配对码仅用于此次本机配对。")
+                        OutlinedTextField(pairing, { if (validInput(it,5)) pairing = it },
+                            label = { Text("配对端口") }, singleLine = true)
+                        OutlinedTextField(code, { if (validInput(it,6)) code = it }, label = { Text("六位配对码") },
+                            singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    }
+                    TextButton(onClick = { host.openChildDeveloperSettings(wireless = true) }) { Text("打开开发者选项") }
+                }
+                if (!restoring) TextButton(onClick = { desktop = !desktop; code = ""; pairing = ""; pair = false }) {
+                    Text(if (desktop) "改用本机配对" else "用 USB 电脑临时调整")
+                }
+            }
+        },
+        confirmButton = {
+            if (desktop) TextButton(onClick = { dialog = false }) { Text("知道了") }
+            else TextButton(enabled = (connect.isBlank() || port != null) && (!pair ||
+                pairPort != null && port != null && pairPort != port && code.length == 6),
+                onClick = {
+                    val secret = code
+                    val needsPairing = pair
+                    code = ""
+                    dialog = false
+                    busy = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                if (needsPairing) {
+                                    val app = host.applicationContext
+                                    check(!SessionState.running && SessionState.phase != SessionPhase.STOPPING)
+                                    val existing = WirelessAdbFix.savedConnectionAddress(app)
+                                    check(existing == null || existing.startsWith(WirelessAdbFix.LOOPBACK + ":"))
+                                    WirelessAdbFix.pair(app, WirelessAdbFix.LOOPBACK, checkNotNull(pairPort), secret)
+                                }
+                                PicoProcessBudget.select(host, !restoring, port)
+                            }
+                        } catch (_: Exception) {
+                            host.notifyUser("本机配对未完成，请检查端口和配对码。已有其他设备的配对会保留。")
+                        } finally { busy = false }
+                    }
+                }) { Text(if (restoring) "恢复并核验" else "核验并选择") }
+        },
+        dismissButton = { TextButton(onClick = { dialog = false }) { Text("取消") } },
+    )
 }
 
 @Composable
@@ -471,6 +586,9 @@ private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.P
                 PicoFeatures.automaticUpdates(host),allowed) { host.updates(it) }
             Note("手动导入的 Proton 版本单独保留。Steam 客户端和游戏由 Valve 管理，联网时仍可能要求升级。")
         }
+        if (PicoProcessBudget.supported) Group("子进程与稳定性", Icons.Rounded.Tune) {
+            ProcessBudgetControls(host, allowed)
+        }
     })
 }
 
@@ -544,8 +662,16 @@ private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, re
                     val data = recent
                     fun value(n: Double?, unit: String) = n?.let { "%.1f".format(java.util.Locale.ROOT,it) + unit } ?: "暂无数据"
                     StateLine("游戏提交帧率",value(data?.submits, " FPS"), data?.submits != null)
+                    if (data != null && data.submits == null && data.shown != null) {
+                        StateLine("SteamVR 已呈现帧记录", value(data.shown, " 帧/秒"), true)
+                        Note("SteamVR 未提供有效提交计数。每个已呈现的帧编号只计一次，画面可能经过重投影。")
+                    }
                     if (data != null) {
-                        Note("连续采样 ${value(data.seconds," 秒")}  ·  场景 GPU ${value(data.gpu," ms")}  ·  应用 CPU ${value(data.cpu," ms")}")
+                        Note("连续采样 ${value(data.seconds," 秒")}  ·  提交前场景 GPU ${value(data.gpu," ms")}")
+                        Note("应用 GPU ${value(data.appGpu," ms")}  ·  应用 CPU ${value(data.cpu," ms")}")
+                        if (data.timeouts != null && data.timeoutPresents != null) {
+                            Note("SteamVR 超时 ${data.timeouts} 次，期间呈现 ${data.timeoutPresents} 次。采样时长包含超时等待。")
+                        }
                     }
                 }
             }
@@ -576,15 +702,19 @@ private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, re
             if (PicoFeatures.headset() && (BuildConfig.DEBUG || prefs.getBoolean("localVrsEye",false)))
                 setting("localVrsEye","独立 VRS 测试程序眼动输出","仅供本机独立实验程序使用。使用上方的 VRChat 合成无需开启此项。",PicoFeatures.EYES)
             if (PicoFeatures.headset()) {
-                Choices("SteamVR 每眼游戏渲染建议", listOf(
+                val lightOutput = PicoSteamVrRenderTarget.spacePro(android.os.Build.MODEL)
+                Choices("SteamVR 每眼游戏渲染建议", listOfNotNull(
                     PicoSteamVrRenderTarget.REDUCED to "1920×1800（默认）",
                     PicoSteamVrRenderTarget.PERFORMANCE to "1600×1500（性能）",
                     PicoSteamVrRenderTarget.LOW to "1280×1200（低负载）",
+                    if (lightOutput) PicoSteamVrRenderTarget.LIGHT to "1280×1200 + 轻量输出" else null,
                     PicoSteamVrRenderTarget.NATIVE to "原生建议"
-                ), PicoSteamVrRenderTarget.clean(prefs.getInt(PicoSteamVrRenderTarget.KEY, PicoSteamVrRenderTarget.REDUCED))) {
+                ), PicoSteamVrRenderTarget.forSession(prefs.getInt(PicoSteamVrRenderTarget.KEY, PicoSteamVrRenderTarget.REDUCED),
+                    android.os.Build.MODEL, false)) {
                     host.updateSettings(mapOf(PicoSteamVrRenderTarget.KEY to it))
                 }
                 Note("下次启动 SteamVR 生效。部分游戏会自行选择分辨率。低负载档可减少游戏渲染的像素，画面会稍模糊，头显视野不变。")
+                if (lightOutput) Note("轻量输出同时将每眼输出宽高减半，并将本次 SteamVR 的全局渲染比例暂设为 100%。菜单和游戏都会变软，退出后恢复原比例。")
                 Choices("SteamVR 头显刷新率", listOf(0 to "系统默认", 72 to "72 Hz", 90 to "90 Hz"),
                     PicoSteamVrRefreshRate.clean(prefs.getInt(PicoSteamVrRefreshRate.KEY, PicoSteamVrRefreshRate.defaultValue))) {
                     host.updateSettings(mapOf(PicoSteamVrRefreshRate.KEY to it))
@@ -675,10 +805,27 @@ private fun PicoControllerAlignmentCard(host: PicoHubActivity, allowed: Boolean,
     val setting = remember(host, revision) { PicoControllerAlignment.read(host) }
     var show by rememberSaveable { mutableStateOf(false) }
     Group("SteamVR · 手柄对齐", Icons.Rounded.Gamepad) {
-        StateLine("手动补偿", if (setting.enabled) "已开启" else "关闭（原始追踪）", setting.enabled)
-        Note("用于校对实体手柄和 SteamVR 里的兼容模型。只移动游戏中的手柄，不移动头部或房间原点。默认不补偿。")
-        Launch("调整左右手柄", Icons.Rounded.Tune, enabled = allowed, modifier = Modifier.fillMaxWidth()) { show = true }
-        if (!allowed) Note("先退出 SteamVR 和当前会话，再修改。")
+        val preset = PicoControllerAlignment.psp
+        StateLine("握持位置", when {
+            !setting.enabled -> "无额外偏移"
+            setting == preset -> "PSP 预设已启用"
+            else -> "自定义"
+        }, setting.enabled)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterChip(selected = !setting.enabled, onClick = {
+                if (setting.enabled) host.saveControllerAlignment(setting.copy(enabled = false))
+            }, label = { Text("原始握持点") }, enabled = allowed)
+            FilterChip(selected = setting == preset, onClick = {
+                if (setting != preset) host.saveControllerAlignment(preset)
+            }, label = { Text("PSP 预设") }, enabled = allowed)
+        }
+        Note("PSP 预设适用于 PICO Space Pro。左右手各向内 17 mm、向下 21 mm、向前 45 mm，俯仰 −6°。选中后自动保存。")
+        Note("SteamVR 使用 Quest 手柄模型。双摇杆同时按住约 1 秒，随时打开校准面板。指向按钮扣扳机即可微调，A 保存，B 取消。")
+        Launch("进入 SteamVR 实时校准", Icons.Rounded.Gamepad, enabled = allowed, modifier = Modifier.fillMaxWidth()) {
+            host.openClient("steamvr", calibrate = true)
+        }
+        Launch("手动填写偏移", Icons.Rounded.Tune, enabled = allowed, modifier = Modifier.fillMaxWidth()) { show = true }
+        if (!allowed) Note("当前会话中可直接在 SteamVR 里长按双摇杆打开校准面板。")
     }
     if (show && allowed) {
         var draft by remember(setting) { mutableStateOf(setting) }
