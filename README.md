@@ -1,8 +1,24 @@
 # DroidDeck 空间版 · PICO Space Pro
 
+[实机兼容性](#实机兼容性) · [第一次启动](#第一次启动) · [本机配对与自动 64](docs/PICO-process-budget.md) · [本地构建](docs/BUILD-PICO.md) · [参与贡献](CONTRIBUTING.md)
+
 这是 [DroidDeck](https://github.com/Droid-Deck/DroidDeck) 的非官方实验移植，面向 PICO Space Pro。它在 Android 应用内运行 Linux 用户空间，用 Steam 管理游戏，并通过 Proton 尝试运行 Windows 游戏。保留头显原有系统，常规安装和游戏都可在头显上完成，无需电脑、Root 或无线调试。
 
 **本仓库提供源码。** 请按 [PICO 构建与验证](docs/BUILD-PICO.md) 准备固定版本的本地输入。Steam 客户端、SteamVR、VRChat、其他游戏和个人离线包均由使用者自行获取。本项目与 PICO、Valve、VRChat 及网易 UU 无官方合作关系。
+
+## 实机兼容性
+
+当前源码版本为 **0.1.45**。以下记录来自一台 PICO Space Pro（B3110）。每行标明了实际测到的阶段，游戏更新、Proton 版本和头显系统都可能影响结果。
+
+| 游戏与 Steam 编号 | 入口与设置 | 实测结果 |
+| --- | --- | --- |
+| 饿殍：明末千里行 · `2593370` | 0.1.45，普通窗口，沿用原有 Proton 设置 | **进入中文主菜单**。游戏版本 1.43，画面 1920×1080，能正常退出。未测试读档或后续剧情。 |
+| Beat Saber · `620980` | 0.1.44，SteamVR，临时 64 | **启动后退出，尚未确认进入主菜单**。一次触发 SteamVR 图形恢复，另一次降低合成输出后进入 OpenXR 前台，随后退回 SteamVR。 |
+| VRChat · `438100` | 前期版本，SteamVR，轻量输出，渲染比例 45%，临时 64 | **进入默认地图**。一次连续 34.35 秒的记录中，应用向 SteamVR 提交了 1,142 帧，约 33.2 帧/秒。多人场景和长时间稳定性仍待验证。[如何读帧率](docs/PICO-VRChat-timing.md) |
+
+**Beat Saber 已知问题**　降低合成输出到 2592×1200 后仍会退出。日志出现过 `vkerror=-4` 和图形同步错误，根因尚未确认。0.1.45 佩戴复测时，头显在启动游戏前报告 [Android 热状态 3 级](https://developer.android.com/reference/android/os/PowerManager#THERMAL_STATUS_SEVERE)，因此提前结束该轮。这个记录无法解释前两次退出。遇到明显发热或系统温度提示，请保存进度、结束 Steam 会话，待设备降温后再试。
+
+**自动 64 的范围**　0.1.45 已验证本机配对后启动 Steam 时从系统默认 32 临时调到 64，完整退出后恢复到 32。它缓解子进程被系统回收的问题，无法保证游戏兼容性或帧率。其他头显需要各自配对。使用系统原值也可以启动。
 
 ## 第一次启动
 
@@ -56,6 +72,10 @@ PICO Space Pro（B3110）未指定选项时，默认使用「1280×1200 + 轻量
 游戏兼容性取决于处理器架构、图形接口、显卡驱动、Proton 版本、反作弊支持和可用内存。Steam 主页、安装程序或启动器能显示，只能说明对应步骤成功。报告问题时请提供空间版版本、游戏编号、Proton 版本、显示模式和去除个人信息后的报错。避免附上登录资料、游戏存档、原始追踪数据和含私人信息的截图。
 
 本分支已移除 EA、GOG、Epic 的内置登录凭据，这些商店的登录可能不可用。使用 SteamGridDB 时需自行配置密钥。
+
+## 参与贡献
+
+仓库公开，欢迎直接 [Fork](https://github.com/2894643123-design/DroidDeck-PICO-Space-Pro/fork)，从自己的分支向 `main` [提交 Pull Request](https://github.com/2894643123-design/DroidDeck-PICO-Space-Pro/compare)。也欢迎[反馈游戏兼容性](https://github.com/2894643123-design/DroidDeck-PICO-Space-Pro/issues/new)。可以只贡献一条有复现步骤的实测记录，或修正文档。代码、测试和截图要求见[贡献指南](CONTRIBUTING.md)。
 
 ## 来源与授权
 
