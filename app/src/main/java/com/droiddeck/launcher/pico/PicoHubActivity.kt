@@ -235,7 +235,11 @@ class PicoHubActivity : ComponentActivity() {
     internal fun getSteam() {
         if (SessionState.running || PicoPackages.progress.value.running || Onboarding.active.value.isNotEmpty()) return
         PicoPackages.progress.value = PicoPackages.Progress()
-        SteamClientPrefetch.start(this, { mb -> if (mb > 0) "从 Valve 下载 Steam · $mb MB" else "正在连接 Valve" },
+        SteamClientPrefetch.start(this, { mb -> when {
+            mb > 0 -> "从 Valve 下载 Steam · $mb MB"
+            mb == 0 -> "正在安装 Steam 客户端"
+            else -> "正在连接 Valve"
+        } },
             "Steam 下载失败，请检查网络或选择个人离线包", afterInstall = PicoRestart::completed)
     }
 

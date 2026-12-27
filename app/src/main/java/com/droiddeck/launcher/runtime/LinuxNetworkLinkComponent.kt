@@ -20,6 +20,7 @@ import android.provider.Settings
 import android.util.Log
 import com.droiddeck.launcher.core.SessionPart
 import com.droiddeck.launcher.core.WifiDiscovery
+import com.droiddeck.launcher.core.replaceSibling
 import java.io.File
 import java.io.IOException
 import java.net.Inet4Address
@@ -62,6 +63,11 @@ class LinuxNetworkLinkComponent(
             }
             if (wifiReceiver != null) scanHandler.postDelayed(this, 1000)
         }
+    }
+
+    internal fun prepareResolver() = synchronized(lock) {
+        GuestNameService.ensureStarted(rootDir)
+        writeResolver()
     }
 
     fun publish() = synchronized(lock) {
@@ -264,7 +270,7 @@ class LinuxNetworkLinkComponent(
                 out.write(text.toByteArray())
                 out.fd.sync()
             }
-            if (!staged.renameTo(file)) throw IOException("Could not replace $file")
+            staged.replaceSibling(file)
         }
     }
 

@@ -36,6 +36,7 @@ internal object PicoFeatures {
         listOf(brand, maker, model).any { it.contains("pico", true) } ||
             (maker.contains("bytedance", true) && (code.contains("swan", true) || model.equals("B3110", true)))
     fun headset() = isPico(Build.BRAND, Build.MANUFACTURER, Build.MODEL, Build.DEVICE)
+    fun spacePro() = headset() && PicoSteamVrRenderTarget.spacePro(Build.MODEL)
     fun nativeVr() = headset() || QuestExperimental.isSupported()
 
     fun granted(context: Context, permission: String): Boolean =

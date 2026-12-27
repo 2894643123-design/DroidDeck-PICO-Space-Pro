@@ -9,8 +9,7 @@ logs=$HOME/.local/share/Steam/logs
 state=${XDG_RUNTIME_DIR:-/tmp}/droiddeck-steamvr
 umask 077
 if [ "${1:-status}" != status ] || [ ! -f "$state/active" ] || [ -L "$state" ]; then
-    mkdir -p "$state"
-    chmod 700 "$state"
+    [ ! -L "$state" ] && mkdir -p "$state" && chmod 700 "$state" || exit 1
 fi
 
 PKG_URL=https://steamdeck-packages.steamos.cloud/archlinux-deckard-hotfixes/release/0.3.x/deckard-steamvr-rel-r25358740%2B28b72a4f-1-aarch64.pkg.tar.zst
@@ -52,7 +51,16 @@ start_vrc_observer() {
         done
     ) 8>&- 9>&- </dev/null >/dev/null 2>&1 &
 }
-installed() { [ -x "$steamvr/bin/linuxarm64/vrstartup" ]; }
+valid_runtime() {
+    [ -f "$1/bin/linuxarm64/vrstartup" ] && [ -x "$1/bin/linuxarm64/vrstartup" ]
+}
+installed() { valid_runtime "$steamvr"; }
+installing() {
+    # A killed installer can leave a marker behind. Only a live kernel lock means work is in progress.
+    [ -f "$state/install.lock" ] || return 1
+    ( flock -s -n -E 75 7 ) 7<"$state/install.lock"
+    [ "$?" = 75 ]
+}
 quest_settings() {
     backup=$HOME/.local/share/droiddeck/steamvr-quest-settings.json
     [ "$1" != restore ] || [ -f "$backup" ] || return 0
@@ -153,7 +161,8 @@ launch)
     flock -n 8 || exit 0
     if ! installed; then
         "$0" install || exit $?
-        while [ -f "$state/installing" ]; do sleep 1; done
+        ( flock -s 7 ) 7<"$state/install.lock" || exit 1
+        installed || { echo "SteamVR installation failed" >&2; exit 1; }
     fi
     if [ -f "$state/quest-immersive" ]; then
         : > "$state/xr-request"
@@ -167,27 +176,44 @@ status)
     r=0; running && r=1
     if [ "$r" = 0 ] && [ -n "$(find "$state/active" -mmin +2 2>/dev/null)" ]; then rm -f "$state/active"; fi
     if idle; then unregister; fi
-    n=0; [ -f "$state/installing" ] && n=1
+    n=0; [ "$i" = 0 ] && [ "$r" = 0 ] && installing && n=1
     d=0; [ -f "$driver/bin/linuxarm64/driver_droiddeck.so" ] && [ -f "$layer/libVkLayer_droiddeck_vr.so" ] && d=1
     echo "installed=$i running=$r installing=$n driver=$d"
     ;;
 install)
-    exec 7>"$state/install.lock"
-    flock -n 7 || { echo "already installing"; exit 0; }
+    exec 7>>"$state/install.lock"
+    flock -w 1 -E 75 7 || {
+        [ "$?" = 75 ] || { echo "cannot lock SteamVR installer" >&2; exit 1; }
+        echo "already installing"
+        exit 0
+    }
+    rm -f "$state/installing"
     installed && { echo "SteamVR is already in $steamvr"; exit 0; }
-    : > "$state/installing"
-    trap 'rm -f "$state/installing"' EXIT
+    if [ -f "$state/active" ] || running || alive vrstartup; then
+        echo "SteamVR is active" >&2
+        exit 1
+    fi
+    if [ -L "$steamvr" ] || { [ -e "$steamvr" ] && [ ! -d "$steamvr" ]; }; then
+        echo "invalid SteamVR destination" >&2
+        exit 1
+    fi
     cache=$HOME/.cache/droiddeck-vr
-    mkdir -p "$cache"
+    parent=$(dirname "$steamvr") || exit 1
+    mkdir -p "$cache" "$parent" || exit 1
     pkg=$cache/steamvr.pkg.tar.zst
-    echo "downloading SteamVR (571 MB) from Valve's package server"
-    curl -fsSL --retry 5 -C - -o "$pkg" "$PKG_URL" || { echo "download failed"; exit 1; }
-    echo "$PKG_SHA256  $pkg" | sha256sum -c - >/dev/null 2>&1 || { echo "checksum mismatch: removing the download"; rm -f "$pkg"; exit 1; }
-    tmp=$cache/extract
-    rm -rf "$tmp" && mkdir -p "$tmp"
-    zstd -dc "$pkg" | tar -x -C "$tmp" opt/steamvr || { echo "extract failed"; rm -rf "$tmp"; exit 1; }
-    mkdir -p "$(dirname "$steamvr")"
-    rm -rf "$steamvr" && mv "$tmp/opt/steamvr" "$steamvr" && rm -rf "$tmp" "$pkg"
+    verified() { echo "$PKG_SHA256  $pkg" | sha256sum -c - >/dev/null 2>&1; }
+    if [ ! -f "$pkg" ] || ! verified; then
+        echo "downloading SteamVR (571 MB) from Valve's package server"
+        curl -fsSL --retry 5 -C - -o "$pkg" "$PKG_URL" || { echo "download failed"; exit 1; }
+        verified || { echo "checksum mismatch: removing the download"; rm -f "$pkg"; exit 1; }
+    fi
+    tmp=$(mktemp -d "$parent/.droiddeck-steamvr.XXXXXXXX") || exit 1
+    trap 'rm -rf "$tmp"' EXIT
+    zstd -dc "$pkg" | tar -x -C "$tmp" opt/steamvr || { echo "extract failed"; exit 1; }
+    valid_runtime "$tmp/opt/steamvr" || { echo "invalid SteamVR package"; exit 1; }
+    # A sibling rename never exposes a partial runtime or removes an existing nonempty directory.
+    mv -T "$tmp/opt/steamvr" "$steamvr" && installed || { echo "SteamVR install failed"; exit 1; }
+    rm -f "$pkg"
     echo "SteamVR installed in $steamvr"
     ;;
 stop)

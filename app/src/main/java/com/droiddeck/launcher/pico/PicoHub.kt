@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -153,14 +154,15 @@ internal fun PicoHub(host: PicoHubActivity, revision: Int, fromConfig: Boolean, 
                     }
                 }
                 if (installing && tab != 1) {
-                    Text("组件安装中，查看进度",Modifier.fillMaxWidth().clickable { tab = 1 }.padding(10.dp),color = Sea)
+                    Text(if (install.probing) "正在检测 Steam 下载线路" else "组件安装中，查看进度",
+                        Modifier.fillMaxWidth().clickable { tab = 1 }.padding(10.dp),color = Sea)
                 }
                 key(tab) {
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 17.dp),
                         verticalArrangement = Arrangement.spacedBy(15.dp)) {
                         when (tab) {
                             0 -> StartPage(host,facts,wide,checked && !installing && !facts.stopping) { tab = it }
-                            1 -> InstallPage(host,facts,install,other,wide,checked && !installing && !facts.running && !facts.stopping)
+                            1 -> InstallPage(host,facts,install,other,wide,checked && !installing && !facts.running && !facts.stopping,revision)
                             2 -> SpacePage(host,wide,!installing && !facts.running && !facts.stopping,revision)
                             3 -> NetworkPage(host,wide,revision)
                         }
@@ -293,8 +295,8 @@ private fun StartPage(host: PicoHubActivity, f: DeviceFacts, wide: Boolean, enab
             Note(when {
                 f.running -> "会话仍在运行。请先从 Steam 退出，再安装或替换组件。"
                 ready -> "双手柄大屏支持 Steam 主页和游戏的立体显示。普通窗口适合登录、下载和多任务。"
-                f.ready -> "还需要 Steam 客户端。可选择个人离线包，或从 Valve 下载。"
-                else -> "免 Root 运行。选择下载好的 ZIP，按提示安装后自动重启应用。"
+                f.ready -> "还需要 Steam 客户端。可直接从 Valve 下载，完成后在普通窗口登录。"
+                else -> "无需 Root。可联网安装 Linux、双版本 Proton 和 Steam，或直接导入 ZIP。完成后自动重新打开应用。"
             },Ice)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment = Alignment.CenterVertically) {
                 Launch("双手柄大屏", Icons.Rounded.SportsEsports,
@@ -302,8 +304,10 @@ private fun StartPage(host: PicoHubActivity, f: DeviceFacts, wide: Boolean, enab
                 Launch("普通窗口", Icons.Rounded.DesktopWindows,
                     false,enabled && (ready || f.running),Modifier.weight(1f)) { host.openClient("steam") }
             }
-            if (!ready && !f.running)
+            if (!ready && !f.running) {
+                if (PicoFeatures.spacePro()) Note("已内置 PSP 手柄预设和 SteamVR 轻量输出，无需导入个人设置。", Sea)
                 Launch("安装组件",Icons.Rounded.FolderOpen,true,enabled,Modifier.fillMaxWidth()) { go(1) }
+            }
         }
     }
     ChildProcessCard(host, f)
@@ -329,7 +333,7 @@ private fun StartPage(host: PicoHubActivity, f: DeviceFacts, wide: Boolean, enab
                     host.openClient("vrc")
                 }
             }
-            Note("先在 Steam 中安装 SteamVR 和原版 VRChat。需要 VR 模式时先进入 SteamVR。")
+            Note("首次启动 SteamVR 会从 Valve 下载约 571 MB 的 ARM64 组件。先在 Steam 安装 VRChat，玩 VR 模式时请先进入 SteamVR，再在 Steam 里启动游戏并选择 VR 模式。")
         }
     },{
         Group("运行环境",Icons.Rounded.Inventory2) {
@@ -532,11 +536,11 @@ private fun CommandDiagnosticsCard(host: PicoHubActivity, enabled: Boolean) {
 
 @Composable
 private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.Progress,
-                        jobs: Map<Onboarding.Step,Onboarding.Progress>, wide: Boolean, allowed: Boolean) {
+                        jobs: Map<Onboarding.Step,Onboarding.Progress>, wide: Boolean, allowed: Boolean, revision: Int) {
     val failures by Onboarding.failed.collectAsState()
     val step = jobs.values.firstOrNull()
     if (p.stage.isNotEmpty() || step != null || failures[Onboarding.Step.STEAM] != null || f.running) {
-        Group(if (p.running || step != null) "正在安装" else "安装状态",Icons.Rounded.Info) {
+        Group(if (p.probing) "线路检测" else if (p.running || step != null) "正在安装" else "安装状态",Icons.Rounded.Info) {
             val percent = step?.percent ?: p.percent
             val msg = when {
                 f.running -> "请先退出当前游戏会话，保留已有数据后再安装。"
@@ -545,6 +549,10 @@ private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.P
                 else -> "Steam 下载未完成，可重新下载或选择个人离线包。"
             }
             Note(msg, if (p.failed) Hint else Ice)
+            val active by com.droiddeck.launcher.session.SteamClientPrefetch.route.collectAsState()
+            val transfer by com.droiddeck.launcher.session.SteamClientPrefetch.transfer.collectAsState()
+            if (active != null && (p.running || step != null)) Note("最近使用的线路 · $active", Sea)
+            if (transfer != null && (p.running || step != null)) Note(transfer.orEmpty(), Ice)
             if (step != null || p.running) {
                 if (percent < 0) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 else {
@@ -557,6 +565,7 @@ private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.P
     Split(wide,{
         Group("自主导入",Icons.Rounded.FolderOpen) {
             Note("无需解压。选择网盘下载的 ZIP，或从文件管理器分享到此应用。也可多选 .tar.zst 和 .tar.gz。校验安装成功后自动重新打开应用。")
+            if (!f.ready) Note("首次联网安装建议预留 12 GiB。导入四合一包时，建议 ZIP 下载后仍有 14 GiB 空间。SteamVR 和游戏另计。")
             Launch("选择本地安装包",Icons.Rounded.FileOpen,true,allowed,Modifier.fillMaxWidth()) { host.pick() }
             Launch("扫描下载目录和应用目录",Icons.Rounded.Search,enabled = allowed,modifier = Modifier.fillMaxWidth()) {
                 PicoPackages.scan(host)
@@ -567,7 +576,27 @@ private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.P
             }
         }
         Group("联网安装",Icons.Rounded.CloudDownload) {
-            Note("仅补齐缺失项。Linux 和 Proton 来自 DroidDeck，Steam 来自 Valve。")
+            Note("仅下载缺少的组件。Linux 和两种 Proton 来自 DroidDeck，合计约 1.54 GB。Steam 客户端由 Valve 提供，安装后用自己的账号登录。")
+            if (PicoFeatures.spacePro()) {
+                val route = remember(revision) { PicoSteamRoute.choice(host) }
+                Choices("Steam 客户端下载线路", PicoSteamRoute.choices, route, enabled = allowed) {
+                    host.updateSettings(mapOf(PicoSteamRoute.KEY to it))
+                }
+                Note("自动择优会在本机比较三条官方线路。手动选择时优先尝试指定线路，遇到故障可换线续传。仅用于空间版下载客户端，离线导入不测速，Steam 游戏下载地区保持原设置。")
+                val result by PicoSteamRoute.result.collectAsState()
+                Launch(if (p.probing) "检测中…" else "检测下载线路", Icons.Rounded.Speed,
+                    enabled = allowed && f.linux, modifier = Modifier.fillMaxWidth()) {
+                    PicoPackages.measureClientRoutes(host)
+                }
+                if (result != null) Note(result.orEmpty(), Sea)
+                Note(if (f.linux) "每条线路取样 256 KiB。结果仅供参考，测速会保留你的线路选择。"
+                    else "安装 Linux 后即可检测三条线路的下载速度。")
+            }
+            if (!f.ready || !f.x64 || !f.steam) {
+                Launch("一键补齐组件和 Steam", Icons.Rounded.Download, true, allowed, Modifier.fillMaxWidth()) {
+                    PicoPackages.repair(host, withVrChat = true, includeSteam = true)
+                }
+            }
             Launch("补齐 Linux 和双版本 Proton",Icons.Rounded.Download,enabled = allowed,modifier = Modifier.fillMaxWidth()) {
                 PicoPackages.repair(host,withVrChat = true)
             }
@@ -593,14 +622,14 @@ private fun InstallPage(host: PicoHubActivity, f: DeviceFacts, p: PicoPackages.P
 }
 
 @Composable
-private fun Choices(label: String, options: List<Pair<Int,String>>, value: Int, selected: (Int) -> Unit) {
+private fun Choices(label: String, options: List<Pair<Int,String>>, value: Int, enabled: Boolean = true, selected: (Int) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Note(label)
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             options.forEach { (option,caption) ->
                 val current = value == option
                 Box(Modifier.clip(Pill).background(if (current) Sea else Color(0xff243e56))
-                    .clickable(role = Role.RadioButton) { selected(option) }.heightIn(min = 46.dp).widthIn(min = 46.dp)
+                    .selectable(current, enabled = enabled, role = Role.RadioButton) { selected(option) }.heightIn(min = 46.dp).widthIn(min = 46.dp)
                     .padding(horizontal = 12.dp),contentAlignment = Alignment.Center) {
                     Text(caption,color = if (current) Night else Ice,fontSize = 15.sp)
                 }
@@ -651,7 +680,7 @@ private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, re
             if (PicoFeatures.headset()) {
                 Choices("VRChat 游戏渲染比例", listOf(
                     0 to "跟随 SteamVR", 75 to "75%", 60 to "60%", 45 to "45%"
-                ), PicoVrChatPerformance.scale(prefs.getInt(PicoVrChatPerformance.KEY, PicoVrChatPerformance.AUTO))) {
+                ), PicoVrChatPerformance.requested(host)) {
                     host.updateSettings(mapOf(PicoVrChatPerformance.KEY to it))
                 }
                 Note("比例越低，游戏请求绘制的像素越少，远处文字也可能变模糊。仅对 VRChat 生效，重启 SteamVR 后应用。")
@@ -702,19 +731,18 @@ private fun SpacePage(host: PicoHubActivity, wide: Boolean, allowed: Boolean, re
             if (PicoFeatures.headset() && (BuildConfig.DEBUG || prefs.getBoolean("localVrsEye",false)))
                 setting("localVrsEye","独立 VRS 测试程序眼动输出","仅供本机独立实验程序使用。使用上方的 VRChat 合成无需开启此项。",PicoFeatures.EYES)
             if (PicoFeatures.headset()) {
-                val lightOutput = PicoSteamVrRenderTarget.spacePro(android.os.Build.MODEL)
+                val lightOutput = PicoFeatures.spacePro()
                 Choices("SteamVR 每眼游戏渲染建议", listOfNotNull(
-                    PicoSteamVrRenderTarget.REDUCED to "1920×1800（默认）",
+                    PicoSteamVrRenderTarget.REDUCED to "1920×1800",
                     PicoSteamVrRenderTarget.PERFORMANCE to "1600×1500（性能）",
                     PicoSteamVrRenderTarget.LOW to "1280×1200（低负载）",
                     if (lightOutput) PicoSteamVrRenderTarget.LIGHT to "1280×1200 + 轻量输出" else null,
                     PicoSteamVrRenderTarget.NATIVE to "原生建议"
-                ), PicoSteamVrRenderTarget.forSession(prefs.getInt(PicoSteamVrRenderTarget.KEY, PicoSteamVrRenderTarget.REDUCED),
-                    android.os.Build.MODEL, false)) {
+                ), PicoSteamVrRenderTarget.requested(host)) {
                     host.updateSettings(mapOf(PicoSteamVrRenderTarget.KEY to it))
                 }
                 Note("下次启动 SteamVR 生效。部分游戏会自行选择分辨率。低负载档可减少游戏渲染的像素，画面会稍模糊，头显视野不变。")
-                if (lightOutput) Note("轻量输出同时将每眼输出宽高减半，并将本次 SteamVR 的全局渲染比例暂设为 100%。菜单和游戏都会变软，退出后恢复原比例。")
+                if (lightOutput) Note("Space Pro 默认使用轻量输出，VRChat 默认 45%。轻量输出将每眼输出宽高减半，本次 SteamVR 全局比例暂设为 100%，退出后恢复。想看清小字可选更高分辨率或提高 VRChat 比例。")
                 Choices("SteamVR 头显刷新率", listOf(0 to "系统默认", 72 to "72 Hz", 90 to "90 Hz"),
                     PicoSteamVrRefreshRate.clean(prefs.getInt(PicoSteamVrRefreshRate.KEY, PicoSteamVrRefreshRate.defaultValue))) {
                     host.updateSettings(mapOf(PicoSteamVrRefreshRate.KEY to it))
@@ -819,7 +847,7 @@ private fun PicoControllerAlignmentCard(host: PicoHubActivity, allowed: Boolean,
                 if (setting != preset) host.saveControllerAlignment(preset)
             }, label = { Text("PSP 预设") }, enabled = allowed)
         }
-        Note("PSP 预设适用于 PICO Space Pro。左右手各向内 17 mm、向下 21 mm、向前 45 mm，俯仰 −6°。选中后自动保存。")
+        Note("PICO Space Pro 首次使用默认启用 PSP 预设。左右手各向内 17 mm、向下 21 mm、向前 45 mm，俯仰 −6°。选中后自动保存。")
         Note("SteamVR 使用 Quest 手柄模型。双摇杆同时按住约 1 秒，随时打开校准面板。指向按钮扣扳机即可微调，A 保存，B 取消。")
         Launch("进入 SteamVR 实时校准", Icons.Rounded.Gamepad, enabled = allowed, modifier = Modifier.fillMaxWidth()) {
             host.openClient("steamvr", calibrate = true)

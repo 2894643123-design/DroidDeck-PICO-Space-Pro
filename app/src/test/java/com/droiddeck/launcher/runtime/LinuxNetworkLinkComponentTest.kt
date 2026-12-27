@@ -179,6 +179,15 @@ class LinuxNetworkLinkComponentTest {
         assertEquals("if tun0 24\n", temporary.root.resolve("etc/droiddeck-net").readText())
     }
 
+    @Test fun preparingAClientDownloadDoesNotPublishWifiOrStartASession() {
+        val component = LinuxNetworkLinkComponent(ApplicationProvider.getApplicationContext<Context>(), temporary.root)
+        temporary.root.resolve("etc").mkdirs()
+        component.prepareResolver()
+        assertEquals(LinuxNetworkLinkComponent.GUEST_RESOLVER, temporary.root.resolve("etc/resolv.conf").readText())
+        assertFalse(temporary.root.resolve("etc/droiddeck-network.json").exists())
+        assertFalse(temporary.root.resolve("etc/droiddeck-net").exists())
+    }
+
     @Test fun upgradesReplaceTheOldFlatpakDnsMirror() {
         val component = LinuxNetworkLinkComponent(ApplicationProvider.getApplicationContext<Context>(), temporary.root)
         val rootResolver = temporary.root.resolve("etc/resolv.conf").apply {

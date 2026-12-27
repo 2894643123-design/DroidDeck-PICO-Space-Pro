@@ -132,6 +132,7 @@ object SessionFiles {
         if (DesktopCatalog.desktopInstalled(root) && !DesktopCatalog.desktopFromPack(root)) try { DesktopCatalog.cleanLegacy(context) }
         catch (e: Exception) { Log.w(TAG, "LXQt cleanup will retry next session", e) }
         GameEnvironmentStore.publish(context)
+        com.droiddeck.launcher.pico.PicoSteamRoute.publish(context, root)
         WinComponents.publish(context)
         runCatching { MacGames.stage(context, root) }.onFailure { Log.w(TAG, "Machlator runtime not staged", it) }
         val files = arrayOf(

@@ -10,6 +10,7 @@ import com.droiddeck.launcher.session.ComponentsManager
 import com.droiddeck.launcher.session.ProtonDefault
 import com.droiddeck.launcher.session.ProtonExtras
 import com.droiddeck.launcher.session.SessionState
+import com.droiddeck.launcher.session.SteamClientPrefetch
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +42,8 @@ object PicoPackages {
         "$REPO/DroidDeck-Proton/releases/download/$ARM_TAG/$ARM_FILE",
         null, ARM_BYTES, ARM_HASH)
 
-    data class Progress(val running: Boolean = false, val stage: String = "", val percent: Int = -1, val failed: Boolean = false)
+    data class Progress(val running: Boolean = false, val stage: String = "", val percent: Int = -1,
+                        val failed: Boolean = false, val probing: Boolean = false)
     val progress = MutableStateFlow(Progress())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -76,12 +78,19 @@ object PicoPackages {
         return !PicoFeatures.prefs(context).getBoolean("pin.$tool",false)
     }
 
-    private fun saveChoice(context: Context) {
-        if (selected(context)) return
-        val choice = ProtonDefault.gameChoice(context, APP_ID)
-        check(PicoFeatures.prefs(context).edit().putBoolean("vrcPrevious",true)
-            .putString("vrcDirectory",choice?.dir)
-            .putBoolean("vrcValve",choice?.valve ?: false).commit()) { "无法保存原来的 Proton 设置" }
+    private const val VRCHAT_INITIALIZED = "vrChatProtonInitialized"
+
+    internal fun prepareVrChat(context: Context, newInstall: Boolean = false) {
+        val prefs = PicoFeatures.prefs(context)
+        val pin = "pin.${ProtonExtras.ANTICHEAT}"
+        // Steam removes an applied 'follow default' request from games.json.
+        if (!prefs.contains(VRCHAT_INITIALIZED) && !prefs.contains(pin) &&
+            !prefs.contains("vrcPrevious") && (newInstall || !ProtonDefault.hasGuestState(context))) {
+            ProtonDefault.requestGameIfAbsent(context, APP_ID, ProtonDefault.GameChoice(false, PROTON_DIR))
+        }
+        check(prefs.edit().putBoolean(VRCHAT_INITIALIZED, true).putBoolean(pin, true).commit()) {
+            "无法保存 VRChat 组件状态"
+        }
     }
 
     fun restore(context: Context): String {
@@ -92,11 +101,34 @@ object PicoPackages {
         val previous = if (dir == null) null else ComponentsManager.protons(context)
             .firstOrNull { it.dir.name == dir && it.valve == prefs.getBoolean("vrcValve",false) }
         ProtonDefault.requestGame(context, APP_ID, previous)
-        prefs.edit().remove("vrcPrevious").remove("vrcDirectory").remove("vrcValve").apply()
+        prefs.edit().putBoolean(VRCHAT_INITIALIZED, true).remove("vrcPrevious").remove("vrcDirectory").remove("vrcValve").apply()
         return if (previous == null) "VRChat 已恢复跟随默认版本" else "VRChat 已恢复之前的 Proton"
     }
 
-    fun repair(context: Context, withVrChat: Boolean) = execute(context, withVrChat, null)
+    fun repair(context: Context, withVrChat: Boolean, includeSteam: Boolean = false) =
+        execute(context, withVrChat, null, includeSteam)
+
+    @Synchronized
+    fun measureClientRoutes(context: Context) {
+        if (progress.value.running || !PicoFeatures.spacePro()) return
+        val app = context.applicationContext
+        val previous = progress.value
+        progress.value = Progress(true, "正在比较 Steam 客户端下载线路", probing = true)
+        PicoSteamRoute.result.value = null
+        scope.launch {
+            try {
+                PicoSteamRoute.result.value = when {
+                    SessionState.running || LinuxRuntimeInstaller.isBusy() || SteamClientPrefetch.running() ||
+                        com.droiddeck.launcher.session.Onboarding.active.value.isNotEmpty() -> "请先结束游戏或安装任务"
+                    !LinuxRuntime.isInstalled(app) -> "请先安装 Linux"
+                    else -> runCatching { PicoSteamRoute.measure(app) }.getOrNull()
+                        ?: "本次没有有效测速结果。可稍后重测，下载时仍会自动尝试备用线路。"
+                }
+            } finally {
+                progress.value = previous
+            }
+        }
+    }
 
     fun importFiles(context: Context, uris: List<android.net.Uri>) {
         val resolver = context.applicationContext.contentResolver
@@ -127,7 +159,9 @@ object PicoPackages {
     }
 
     @Synchronized
-    private fun execute(context: Context, includeProton: Boolean, sources: List<() -> java.io.InputStream>?) {
+    private fun execute(context: Context, includeProton: Boolean, sources: List<() -> java.io.InputStream>?,
+                        includeSteam: Boolean = false) {
+        require(!includeSteam || sources == null)
         if (progress.value.running) return
         val app = context.applicationContext
         progress.value = Progress(true,"正在检查环境")
@@ -141,7 +175,7 @@ object PicoPackages {
             }
             try {
                 check(!SessionState.running && !LinuxRuntimeInstaller.isBusy() &&
-                    !com.droiddeck.launcher.session.SteamClientPrefetch.running() &&
+                    !SteamClientPrefetch.running() &&
                     com.droiddeck.launcher.session.Onboarding.active.value.isEmpty()) { "请先结束游戏会话或其他安装任务" }
                 val imported = sources?.let {
                     val directory = offlineDir(app) ?: throw PicoArchive.Rejected("无法打开应用专用目录")
@@ -149,6 +183,7 @@ object PicoPackages {
                 }
                 val withVrChat = includeProton || imported?.contains(PROTON_FILE) == true
                 val withArm = imported == null || ARM_FILE in imported
+                val newInstall = !LinuxRuntime.isInstalled(app) && !ProtonDefault.hasGuestState(app)
                 if (imported != null && RUNTIME_FILE !in imported && !LinuxRuntime.isInstalled(app)) {
                     progress.value = Progress(stage = "组件已暂存，请先安装 Linux，再选择安装包")
                     return@launch
@@ -190,26 +225,29 @@ object PicoPackages {
                     val proton = ComponentsManager.protons(app).firstOrNull { !it.valve && it.dir.name == PROTON_DIR }
                     check(proton != null && installed(app)) { "未找到可用的 11-14.8 x86_64，未更改 VRChat 设置" }
                     check(!SessionState.running) { "已安装，请结束游戏后再选择 VRChat 配置" }
-                    saveChoice(app)
-                    ProtonDefault.requestGame(app, APP_ID, proton)
-                    check(selected(app)) { "VRChat 版本选择失败" }
-                    PicoFeatures.prefs(app).edit().putBoolean("pin.${ProtonExtras.ANTICHEAT}",true).apply()
+                    prepareVrChat(app, newInstall)
                 }
-                val steam = imported?.contains(PicoSteam.FILE) == true
-                if (steam) PicoSteam.install(app,::report)
+                if (imported?.contains(PicoSteam.FILE) == true) PicoSteam.install(app,::report)
+                if (includeSteam) SteamClientPrefetch.installForPackage(app) { mb, percent ->
+                    report(when {
+                        mb > 0 -> "从 Valve 下载 Steam · $mb MB"
+                        mb == 0 -> "正在安装 Steam 客户端"
+                        else -> "正在连接 Valve"
+                    }, percent)
+                }
+                val steam = !SteamClientPrefetch.installPending(app)
                 val result = when {
-                    steam && withVrChat && armInstalled(app) != null -> "Linux、双版本 Proton 和 Steam 已就绪"
-                    steam -> "Steam 客户端已就绪"
-                    withVrChat && armInstalled(app) != null -> "Linux 和双版本 Proton 已就绪，VRChat 使用 x86_64"
+                    steam && installed(app) && armInstalled(app) != null -> "Linux、双版本 Proton 和 Steam 已就绪"
+                    withVrChat && armInstalled(app) != null -> "Linux 和双版本 Proton 已就绪"
                     withVrChat -> "VRChat 专用版本已就绪，通用 ARM64 Proton 仍可单独安装"
+                    steam -> "Steam 客户端已就绪"
                     withArm -> "Linux 与 ARM64 Proton 已就绪"
                     else -> "Linux 运行环境已就绪"
                 }
                 val onboard = com.droiddeck.launcher.session.Onboarding
                 if (LinuxRuntime.isInstalled(app)) onboard.finish(com.droiddeck.launcher.session.Onboarding.Step.RUNTIME)
                 if (armInstalled(app) != null) onboard.finish(com.droiddeck.launcher.session.Onboarding.Step.PROTON)
-                if (!com.droiddeck.launcher.session.SteamClientPrefetch.installPending(app))
-                    onboard.finish(com.droiddeck.launcher.session.Onboarding.Step.STEAM)
+                if (steam) onboard.finish(com.droiddeck.launcher.session.Onboarding.Step.STEAM)
                 onboard.recheck(app)
                 progress.value = Progress(stage = "$result · 正在重新打开应用", percent = 100)
                 PicoRestart.completed()

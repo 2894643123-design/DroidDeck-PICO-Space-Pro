@@ -31,10 +31,10 @@ class QuestGpuFrames {
         return true;
     }
 public:
-    bool Start(const std::string &filename, EGLDisplay display, bool useAhb = false) {
+    bool Start(const std::string &filename, EGLDisplay display, bool useAhb = false, int readMode = 0) {
         if (useAhb) {
             if (filename.size() >= sizeof(sockaddr_un::sun_path)) return false;
-            imagePool_ = std::make_unique<ddp::bridge::ImagePool>();
+            imagePool_ = std::make_unique<ddp::bridge::ImagePool>(readMode);
             if (!imagePool_->start(display)) { imagePool_.reset(); return false; }
         } else if (!StartCompute(filename, display)) return false;
         lock_ = open((filename + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -152,6 +152,9 @@ public:
     unsigned Pending() const { return acks_.pending(); }
     bool Fallback() const { return acks_.fallback(); }
     int64_t CopyNs() const { return copyNs_; }
+    bool BeginRead(GLuint texture) { return !imagePool_ || imagePool_->sampling(texture, false); }
+    bool EndRead(GLuint texture) { return !imagePool_ || imagePool_->sampling(texture, true); }
+    void ReportReads() { if (imagePool_) imagePool_->reportReads(); }
     void Stop() {
         Disconnect(); DropPool();
         if (imagePool_) {

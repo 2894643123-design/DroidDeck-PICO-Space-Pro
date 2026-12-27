@@ -68,6 +68,10 @@ class Gl {
     }
 public:
     EGLDisplay display = EGL_NO_DISPLAY;
+    EGLContext owner = EGL_NO_CONTEXT;
+    bool current() const {
+        return owner != EGL_NO_CONTEXT && owner == eglGetCurrentContext() && display == eglGetCurrentDisplay();
+    }
     PFNEGLCREATEIMAGEKHRPROC create{};
     PFNEGLDESTROYIMAGEKHRPROC destroy{};
     PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC nativeBuffer{};
@@ -80,6 +84,7 @@ public:
     bool start(EGLDisplay active, uint32_t w, uint32_t h) {
         REQUIRE(eglGetCurrentDisplay() == active && eglGetCurrentContext() != EGL_NO_CONTEXT, "current");
         display = active;
+        owner = eglGetCurrentContext();
         const auto *egl = eglQueryString(display,EGL_EXTENSIONS);
         const auto *gl = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
         GLint major{},minor{},maxSize{};
@@ -203,6 +208,7 @@ public:
 
     ~Gl() {
         if (display != EGL_NO_DISPLAY) {
+            if (!current()) { closed(false, "lost-gl-owner"); return; }
             glFinish();
             if (vao_) glDeleteVertexArrays(1,&vao_);
             if (fbo_) glDeleteFramebuffers(1,&fbo_);
@@ -263,11 +269,13 @@ public:
 
     ~Imported() {
         if (!gl_) return;
-        glFinish();
-        if (srgb_) glDeleteTextures(1,&srgb_);
-        if (raw_) glDeleteTextures(1,&raw_);
-        glFinish();
-        closed(glGetError() == GL_NO_ERROR, "release-textures");
+        if (gl_->current()) {
+            glFinish();
+            if (srgb_) glDeleteTextures(1,&srgb_);
+            if (raw_) glDeleteTextures(1,&raw_);
+            glFinish();
+            closed(glGetError() == GL_NO_ERROR, "release-textures");
+        } else closed(false, "lost-texture-owner");
         if (image_ != EGL_NO_IMAGE_KHR) closed(gl_->destroy(gl_->display,image_),"destroy-image");
     }
 };

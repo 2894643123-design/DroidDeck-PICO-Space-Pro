@@ -454,6 +454,7 @@ private:
         }
         if (env_->ExceptionCheck()) { env_->ExceptionClear(); controlCallback_ = nullptr; }
         bool lowOutput = false;
+        int ahbReadMode = 0;
         if (picoControllerDevice_ && !cinema_.enabled) {
             auto trial = env_->GetMethodID(activityClass, "onPicoCpuFrameTest", "()Z");
             if (trial) cpuFrameTest_ = env_->CallBooleanMethod(app_->activity->clazz, trial);
@@ -461,6 +462,11 @@ private:
             auto ahb = env_->GetMethodID(activityClass, "onPicoAhbFrames", "()Z");
             if (ahb) ahbFrames_ = env_->CallBooleanMethod(app_->activity->clazz, ahb);
             if (env_->ExceptionCheck()) { env_->ExceptionClear(); ahbFrames_ = false; cpuFrameTest_ = true; }
+            if (ahbFrames_) {
+                const auto read = env_->GetMethodID(activityClass, "onPicoAhbReadMode", "()I");
+                if (read) ahbReadMode = env_->CallIntMethod(app_->activity->clazz, read);
+                if (env_->ExceptionCheck()) { env_->ExceptionClear(); ahbReadMode = 0; }
+            }
             const auto output = env_->GetMethodID(activityClass, "onPicoLowOutput", "()Z");
             if (output) lowOutput = env_->CallBooleanMethod(app_->activity->clazz, output) == JNI_TRUE;
             if (env_->ExceptionCheck()) { env_->ExceptionClear(); lowOutput = false; }
@@ -600,7 +606,7 @@ private:
         {
             std::string filename = std::string(app_->activity->internalDataPath) + "/.wayland-rt/" DROIDDECK_XR_FRAME_SOCKET;
             if (!receiver_.Start(filename)) throw std::runtime_error("XR frame receiver unavailable");
-            bool gpu = !verifyPixels_ && !cpuFrameTest_ && gpuFrames_.Start(std::string(app_->activity->internalDataPath) + "/.wayland-rt/" DROIDDECK_XR_GPU_SOCKET, display_, ahbFrames_);
+            bool gpu = !verifyPixels_ && !cpuFrameTest_ && gpuFrames_.Start(std::string(app_->activity->internalDataPath) + "/.wayland-rt/" DROIDDECK_XR_GPU_SOCKET, display_, ahbFrames_, ahbReadMode);
             __android_log_print(ANDROID_LOG_INFO, "DroidDeckXR", "GPU frame channel available=%d", gpu);
         }
         if (hostBuffersCallback) overlay_.initialize();
@@ -1303,6 +1309,7 @@ private:
             }
             if (sensors_.gazeValid()) ++picoValidGazeFrames_;
         }
+        if (valid && !gpuFrames_.BeginRead(sourceTexture_)) throw std::runtime_error("AHB source read unavailable");
         bool captured = valid;
         if (!capture.empty() && valid)
             captured = captureTexture(sourceTexture_, sourceHeader_.width, sourceHeader_.height, "source");
@@ -1331,6 +1338,7 @@ private:
             projection[eye].subImage.swapchain = eyes_[eye].swapchain;
             projection[eye].subImage.imageRect.extent = crops[eye].pixels(eyes_[eye].width, eyes_[eye].height);
         }
+        if (valid && !gpuFrames_.EndRead(sourceTexture_)) throw std::runtime_error("AHB source read failed");
         const bool overlay = viewsValid && hostBuffers_ && XrOverlay::active(hostControl_);
         XrCompositionLayerProjectionView overlayViews[2]{{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
         if (overlay) for (int eye = 0; eye < 2; eye++) {
@@ -1387,6 +1395,7 @@ private:
         }
         if (frames_ % 72 == 0) {
             if (picoControllerDevice_ && !cinema_.enabled) {
+                gpuFrames_.ReportReads();
                 const double predictedHz = period_ > 0 ? 1.e9 / period_ : 0.;
                 __android_log_print(ANDROID_LOG_INFO, "DroidDeckXR",
                     "pico SteamVR window=72 newSource=%u uploads=%llu sourceId=%llu requestedHz=%d actualHz=%.2f predictedHz=%.2f"

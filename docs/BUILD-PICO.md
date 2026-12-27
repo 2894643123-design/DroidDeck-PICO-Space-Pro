@@ -82,13 +82,18 @@ Windows 上如需使用已安装的 Gradle，可用 `--gradle` 指定 `gradle.ba
 
 ```bash
 ./gradlew -PskipRust=true :app:testDebugUnitTest --tests '*Pico*Test'
+./gradlew -PskipRust=true :app:testReleaseUnitTest --tests '*SteamClientPrefetchTest' --tests '*LinuxNetworkLinkComponentTest' --tests '*GuestNameProtocolTest' --tests '*ProtonDefault*Test'
 "$PYTHON" -m unittest discover -s tools/tests -p 'test_pico_game*.py'
 "$PYTHON" -m unittest discover -s tools/tests -p 'test_pico_session*.py'
 "$PYTHON" -m unittest discover -s tools/tests -p 'test_steamvr_pico*.py'
 "$PYTHON" -m unittest discover -s tools/tests -p 'test_steamvr_settings*.py'
+"$PYTHON" -m unittest discover -s tools/tests -p 'test_steam_client_route.py'
+"$PYTHON" -m unittest discover -s tools/tests -p 'test_steamvr_install.py'
 ```
 
 以上是有针对性的测试。会话测试需要 Bash。Windows 主机可以把 `DD_TEST_BASH` 指向 Git for Windows 附带的 `bash.exe`，避免意外选择 WSL 启动器。Robolectric 首次执行时还可能下载 Android 测试运行时。修改范围涉及其他模块时请按 [AGENTS.md](../AGENTS.md) 补充对应测试。
+
+客户端线路测试使用模拟的 HTTPS 返回值，不访问 Steam。可用 `PICO_TEST_BASH` 指定 Bash。SteamVR 安装锁测试需要带有 `flock` 的 POSIX 环境。
 
 设备验证请参考[预约说明](device-reservations.md)和[控制工具](agent-control.md)。先构建，设置 `DROIDDECK_PACKAGE`，再列出设备。只选择空闲、已获授权且兼容的头显。按预约说明将返回的 `deviceSerial` 和 `lease` 分别放入当前终端的 `ADB_SERIAL` 和 `DD_LEASE`，不要写入仓库或在日志里展示。
 
@@ -100,6 +105,14 @@ export DROIDDECK_PACKAGE=io.github.droiddeckspace.pico
 已持有有效预约后，首次安装用 `"$PYTHON" tools/droiddeckctl install app/build/outputs/apk/debug/app-debug.apk`。后续迭代可用 `sh tools/quick_deploy.sh`，它会检查设备上的会话是否空闲。覆盖升级需要签名一致，应保留原有调试密钥。遇到签名冲突先核实签名和包名，不要清除应用数据。验证结束后立即执行 `"$PYTHON" tools/droiddeckctl release`。若收到交接请求，完成当前操作后立即释放。
 
 建议分开验证普通窗口 → 双手柄大屏 → 返回原窗口、Steam 主页导航、实际游戏画面和 SteamVR 退出。
+
+### Space Pro 首次安装和客户端线路
+
+1. 在无历史数据的 B3110 测试包里，检查「空间与手柄」中的 PSP 预设、45% 和轻量输出。验证应用不会代替用户同意眼动、面捕或手部授权。
+2. 导入 Linux 与双版本 Proton 的三合一包。自动重开后，确认「VRChat · x86_64」已指定 11-14.8，Steam 仍然待安装。
+3. 首次打开 Steam **之前**，在「组件安装 → 联网安装」点「检测下载线路」。确认普通 Android 网络下能拿到 Steam 的 ARM64 清单和至少一个完整的 256 KiB 范围样本，测速前后线路选择和安装状态一致。重新启动过 Steam 的环境可能已具备名称解析服务，无法覆盖这次冷启动检查。
+4. 选择联网安装或导入自己的客户端 ZIP。联网时确认已下载的 MB 数随数据增长，网络失败后能继续。离线时检查 34 个分包的解压进度。不要将源码仓库或应用商店用作 Steam 客户端分发渠道。
+5. 应用重开后，选择「普通窗口」。检查 Steam 登录界面和首帧，再结束会话。未获许可时勿登录，也不要上传登录画面、二维码或诊断日志。
 
 ### VRChat 合成 VRS 的验收
 
@@ -122,7 +135,7 @@ export DROIDDECK_PACKAGE=io.github.droiddeckspace.pico
 "$PYTHON" tools/pico/offline_bundle.py dist --full
 ```
 
-第一条使用表格前两项，第二条使用全部三项。[合包脚本](../tools/pico/offline_bundle.py)会核对大小和哈希，按原样写入 ZIP，读回验证，并输出 `.sha256`。无需预先解压。应用只接受指定原包和配套布局，任意目录备份、改过文件的压缩包或额外嵌套的压缩包会被拒绝。导入指定 x86_64 版本时会为 VRChat 单独设置 Proton，可使用「恢复 VRChat 原有设置」撤回。
+第一条使用表格前两项，第二条使用全部三项。[合包脚本](../tools/pico/offline_bundle.py)会核对大小和哈希，按原样写入 ZIP，读回验证，并输出 `.sha256`。无需预先解压。应用只接受指定原包和配套布局，任意目录备份、改过文件的压缩包或额外嵌套的压缩包会被拒绝。全新安装时将指定的 x86_64 版本用于 VRChat，可使用「恢复 VRChat 原有设置」撤回。已有 Steam 环境或个人配置时优先保留原选择。
 
 如需为本人准备 Steam 客户端缓存，确认有权使用后，可在安装了 curl 的主机上执行下面的命令。
 

@@ -59,10 +59,7 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
         if (!cinemaMode && PicoFeatures.headset()) {
             val trial = if (diagnostic) null else PicoVrChatVrs.trial(this)
             vrsOnlyTest = trial != null
-            picoTarget = PicoSteamVrRenderTarget.forSession(
-                PicoFeatures.prefs(this).getInt(PicoSteamVrRenderTarget.KEY, PicoSteamVrRenderTarget.REDUCED),
-                android.os.Build.MODEL, PicoSessionChecks.enabled(this, "DD_PICO_LOW_TARGET=1")
-            )
+            picoTarget = PicoSteamVrRenderTarget.requested(this, PicoSessionChecks.enabled(this, "DD_PICO_LOW_TARGET=1"))
             vrsFlags = when {
                 !diagnostic -> PicoVrChatVrs.options(this, trial)
                 BuildConfig.DEBUG && intent.getBooleanExtra("pico_vrs_probe", false) -> PicoVrChatVrs.FIXED_FLAG
@@ -114,6 +111,14 @@ class QuestXrActivity : NativeActivity(), XrLayerSource {
     fun onPicoAhbFrames(): Boolean = !cinemaMode && !diagnostic && PicoFeatures.headset() &&
         (PicoSteamVrRenderTarget.spacePro(android.os.Build.MODEL) ||
             (vrsOnlyTest && PicoSessionChecks.enabled(this, "DD_PICO_XR_TRANSFER=ahb")))
+
+    @androidx.annotation.Keep
+    fun onPicoAhbReadMode(): Int = when {
+        !BuildConfig.DEBUG || !vrsOnlyTest || !PicoSteamVrRenderTarget.spacePro(android.os.Build.MODEL) -> 0
+        PicoSessionChecks.enabled(this, "DD_PICO_AHB_READ=profile") -> 1
+        PicoSessionChecks.enabled(this, "DD_PICO_AHB_READ=slots") -> 2
+        else -> 0
+    }
 
     @androidx.annotation.Keep
     fun onPicoLowOutput(): Boolean = !cinemaMode && !diagnostic && sessionAlive() &&

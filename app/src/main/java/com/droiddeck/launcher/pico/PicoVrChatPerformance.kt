@@ -12,6 +12,7 @@ internal object PicoVrChatPerformance {
     const val DEFAULT_MONITOR = true
     val choices = listOf(AUTO, 75, 60, 45)
     fun scale(value: Int) = value.takeIf { it in choices } ?: AUTO
+    fun requested(context: Context) = scale(PicoFeatures.prefs(context).getInt(KEY, if (PicoFeatures.spacePro()) 45 else AUTO))
 
     data class Report(
         val submits: Double?, val gpu: Double?, val cpu: Double?, val seconds: Double, val shown: Double?,
@@ -55,7 +56,7 @@ internal object PicoVrChatPerformance {
         last.value = null
         val prefs = PicoFeatures.prefs(context)
         val testScale = choices.firstOrNull { PicoSessionChecks.enabled(context,"DD_PICO_VRC_SCALE=$it") }
-        val request = testScale ?: scale(prefs.getInt(KEY,AUTO))
+        val request = testScale ?: requested(context)
         val dir = File(context.filesDir, ".wayland-rt")
         runCatching {
             check(dir.isDirectory || dir.mkdirs())

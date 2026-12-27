@@ -25,6 +25,11 @@ internal object PicoSteamVrRenderTarget {
         else -> REDUCED
     }
     fun spacePro(model: String) = model.equals("B3110", ignoreCase = true)
+    fun requested(context: Context, forceLowTarget: Boolean = false): Int {
+        val fallback = if (PicoFeatures.spacePro()) LIGHT else REDUCED
+        return forSession(PicoFeatures.prefs(context).getInt(KEY, fallback), android.os.Build.MODEL, forceLowTarget)
+    }
+
     fun forSession(saved: Int, model: String, forceLowTarget: Boolean): Int = when {
         forceLowTarget || (saved == LIGHT && !spacePro(model)) -> LOW
         else -> clean(saved)

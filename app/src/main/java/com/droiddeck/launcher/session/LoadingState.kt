@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets
 class LoadingState(context: Context, private val steam: Boolean = true) {
     private val prefs = context.getSharedPreferences("loading", Context.MODE_PRIVATE)
     private val firstRun = steam && !prefs.getBoolean(FIRST_DONE, false)
+    private val spacePro = firstRun && com.droiddeck.launcher.pico.PicoFeatures.spacePro()
     private var shown by mutableStateOf(true)
     var visible: Boolean
         get() = shown
@@ -41,7 +42,11 @@ class LoadingState(context: Context, private val steam: Boolean = true) {
     fun tick() {
         val seconds = (SystemClock.elapsedRealtime() - startedAt) / 1000
         elapsed = res.getString(com.droiddeck.launcher.R.string.loadstate_elapsed, seconds / 60, seconds % 60)
-        hint = if (firstRun) res.getString(com.droiddeck.launcher.R.string.loading_first_run) else hints[((seconds / 8) % hints.size).toInt()]
+        hint = when {
+            spacePro -> "首次启动时 Steam 会检查客户端版本并准备登录界面。请保持联网，已导入的组件无需再次安装。"
+            firstRun -> res.getString(com.droiddeck.launcher.R.string.loading_first_run)
+            else -> hints[((seconds / 8) % hints.size).toInt()]
+        }
     }
 
     fun say(line: String, topic: Topic, readable: Boolean) {

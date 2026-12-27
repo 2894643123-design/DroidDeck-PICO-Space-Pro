@@ -25,6 +25,7 @@ class PicoHubTest {
         screen.onNodeWithText("自主导入").assertIsDisplayed()
         screen.onNodeWithText("选择本地安装包").assertExists()
         screen.onNodeWithText("扫描下载目录和应用目录").assertExists()
+        screen.onNodeWithText("一键补齐组件和 Steam").performScrollTo().assertIsDisplayed()
         screen.onNodeWithText("自动更新").performScrollTo().assertIsDisplayed()
     }
 
@@ -34,13 +35,22 @@ class PicoHubTest {
         ShadowBuild.setModel("B3110")
         screen.onNodeWithText("空间与手柄").performClick()
         val preset = screen.onNodeWithText("PSP 预设")
-        preset.performScrollTo().assertIsDisplayed().assertIsNotSelected().performClick()
+        preset.performScrollTo().assertIsDisplayed().assertIsSelected()
+        screen.onNodeWithText("原始握持点").performClick()
+        preset.assertIsNotSelected().performClick()
         preset.assertIsSelected()
         screen.onNodeWithText("PSP 预设已启用").assertExists()
         org.junit.Assert.assertEquals(PicoControllerAlignment.psp, PicoControllerAlignment.read(screen.activity))
         screen.onNodeWithText("原始握持点").performClick()
         preset.assertIsNotSelected()
         org.junit.Assert.assertArrayEquals(IntArray(12), PicoControllerAlignment.nativeValues(screen.activity))
+        screen.onNodeWithText("45%").performScrollTo().assertIsSelected()
+        screen.onNodeWithText("1280×1200 + 轻量输出").performScrollTo().assertIsSelected()
+        screen.onNodeWithText("组件安装").performClick()
+        screen.onNodeWithText("自动择优").performScrollTo().assertIsSelected()
+        screen.onNodeWithText("Akamai").performScrollTo().performClick().assertIsSelected()
+        screen.onNodeWithText("检测下载线路").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+        screen.onNodeWithText("自动择优").performScrollTo().performClick().assertIsSelected()
     }
 
     @Test @Config(qualifiers = "zh-rCN-w1100dp-h720dp-land")

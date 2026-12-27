@@ -22,6 +22,8 @@ internal object PicoControllerAlignment {
 
     fun read(context: Context): Setting {
         val prefs = PicoFeatures.prefs(context)
+        if (PicoFeatures.spacePro() && !prefs.contains("align.enabled") &&
+            prefs.all.keys.none { it.startsWith("align.") }) return psp
         fun hand(name: String) = names.mapIndexed { i, key -> limit(i, prefs.getInt("align.$name.$key", 0)) }
         return Setting(prefs.getBoolean("align.enabled", false), hand("left"), hand("right"))
     }

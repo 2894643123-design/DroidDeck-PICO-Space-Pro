@@ -85,7 +85,8 @@ internal object PicoSteam {
                     }
                 }
                 check(child.waitFor(30,TimeUnit.SECONDS) && child.exitValue() == 0 && good &&
-                    !SteamClientPrefetch.pending(context) && File(client,"steamrtarm64/steam").canExecute()) {
+                    !SteamClientPrefetch.pending(context) && File(client,"steamrtarm64/steam").canExecute() &&
+                    File(pkg, "droiddeck-cached").readText().trim() == "1793740892") {
                     "Steam 在「$step」时未完成，请检查空间后重新导入"
                 }
             } finally {

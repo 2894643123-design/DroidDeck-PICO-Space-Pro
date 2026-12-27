@@ -62,6 +62,7 @@ object ProtonDefault {
     private fun read(file: File): String? = runCatching { file.readText() }.getOrNull()
 
     fun state(context: Context): State = parseState(read(File(dir(context), "state.json")))
+    internal fun hasGuestState(context: Context) = File(dir(context), "state.json").exists()
 
     fun selectedId(context: Context, protons: List<ComponentsManager.Proton>): String? {
         val d = dir(context)
@@ -222,6 +223,15 @@ object ProtonDefault {
         if (scope in choices) return false
         choices[scope] = null
         writeGames(d, choices)
+        return true
+    }
+
+    @Synchronized
+    internal fun requestGameIfAbsent(context: Context, scope: String, choice: GameChoice): Boolean {
+        require(GameEnvironment.validScope(scope))
+        val choices = gameChoices(context)
+        if (scope in choices) return false
+        writeGames(dir(context), choices + (scope to choice))
         return true
     }
 

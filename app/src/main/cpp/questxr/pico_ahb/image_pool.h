@@ -1,5 +1,7 @@
 #pragma once
 #include "egl_read.h"
+#include "slot_reads.h"
+#include <cinttypes>
 #include <memory>
 #include <chrono>
 
@@ -70,7 +72,28 @@ public:
 class ImagePool {
     Device dev_;
     Gl gl_;
-    EGLContext context_ = EGL_NO_CONTEXT;
+    struct ReadGl {
+        using Sync = GLsync;
+        static uint64_t now() {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+        static bool insert(Sync &fence) {
+            fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            return glGetError() == GL_NO_ERROR && fence;
+        }
+        static bool flush() { glFlush(); return glGetError() == GL_NO_ERROR; }
+        static bool finish() { glFinish(); return glGetError() == GL_NO_ERROR; }
+        static bool destroy(Sync fence) { glDeleteSync(fence); return glGetError() == GL_NO_ERROR; }
+        static ReadResult wait(Sync fence, uint64_t budget) {
+            const auto result = glClientWaitSync(fence, 0, budget);
+            if (glGetError() != GL_NO_ERROR) return ReadResult::Error;
+            if (result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED) return ReadResult::Signaled;
+            return result == GL_TIMEOUT_EXPIRED ? ReadResult::Timeout : ReadResult::Error;
+        }
+    };
+    SlotReads<ReadGl, 3> reads_;
+    uint64_t vkCopies_{}, vkNs_{};
     struct Images {
         Layout layout{};
         std::array<Slot,3> source;
@@ -80,9 +103,7 @@ class ImagePool {
     std::unique_ptr<Images> pool_;
     static constexpr Layout tight_{198,89,198,0}, pitched_{198,89,256,64};
 
-    bool current() const {
-        return context_ && context_ == eglGetCurrentContext() && gl_.display == eglGetCurrentDisplay();
-    }
+    bool current() const { return gl_.current(); }
 
     bool qualify(EGLDisplay display) {
         ScopedGl guard;
@@ -120,10 +141,12 @@ class ImagePool {
     }
 
 public:
+    explicit ImagePool(int readMode = 0) : reads_(readMode) {}
+    ~ImagePool() { clear(); }
+
     bool start(EGLDisplay display) {
         cleanupOk = true;
-        context_ = eglGetCurrentContext();
-        REQUIRE(context_ && eglGetCurrentDisplay()==display, "active-context");
+        REQUIRE(eglGetCurrentContext() && eglGetCurrentDisplay()==display, "active-context");
         const bool ok = qualify(display) && cleanupOk;
         __android_log_print(ANDROID_LOG_INFO,"DroidDeckXR","AHB preflight=%d",ok);
         return ok;
@@ -155,8 +178,13 @@ public:
     bool copy(uint32_t slot, bool bgra, bool srgb, GLuint &output) {
         REQUIRE(current() && pool_ && slot < 3 && cleanupOk, "frame-state");
         auto &images = *pool_;
-        if (images.used[slot]) glFinish();
-        REQUIRE(glGetError() == GL_NO_ERROR && images.source[slot].copy(images.layout), "frame-copy");
+        REQUIRE(glGetError() == GL_NO_ERROR && reads_.beforeWrite(slot, images.used[slot], true), "slot-read");
+        const auto begin = reads_.profiling() ? ReadGl::now() : 0;
+        REQUIRE(images.source[slot].copy(images.layout), "frame-copy");
+        if (reads_.profiling()) {
+            vkNs_ += ReadGl::now() - begin;
+            ++vkCopies_;
+        }
         const auto texture = images.targets[slot].get(srgb);
         REQUIRE(texture, "frame-image");
         glBindTexture(GL_TEXTURE_2D,texture);
@@ -173,7 +201,39 @@ public:
             if (texture == target.get(false) || texture == target.get(true)) return true;
         return false;
     }
-    void clear() { pool_.reset(); }
+    bool sampling(GLuint texture, bool complete) {
+        if (!reads_.fenced() || !pool_ || !texture) return true;
+        for (unsigned slot = 0; slot < pool_->targets.size(); ++slot) {
+            const auto &image = pool_->targets[slot];
+            if (image.get(false) != texture && image.get(true) != texture) continue;
+            if (!current() || glGetError() != GL_NO_ERROR) return false;
+            return complete ? reads_.end(slot, true) : reads_.begin(slot, true);
+        }
+        return true;
+    }
+
+    void reportReads() {
+        if (!reads_.profiling()) return;
+        const auto s = reads_.take();
+        if (!vkCopies_ && !s.signals && !s.reuses && !s.errors) return;
+        __android_log_print(ANDROID_LOG_INFO, "DroidDeckXR",
+            "AHB reads mode=%s copies=%" PRIu64 " vkUs=%" PRIu64 " reuses=%" PRIu64
+            " signals=%" PRIu64 " renewed=%" PRIu64 " markUs=%" PRIu64
+            " waits=%" PRIu64 " delayed=%" PRIu64 " waitUs=%" PRIu64 " peakWaitUs=%" PRIu64
+            " finishes=%" PRIu64 " finishUs=%" PRIu64 " misses=%" PRIu64
+            " timeouts=%" PRIu64 " errors=%" PRIu64,
+            reads_.failed() ? "fallback" : reads_.fenced() ? "slots" : "profile",
+            vkCopies_, vkNs_ / 1000, s.reuses, s.signals, s.renewed, s.signalNs / 1000,
+            s.waits, s.delayed, s.waitNs / 1000, s.peakWaitNs / 1000, s.finishes, s.finishNs / 1000,
+            s.misses, s.timeouts, s.errors);
+        vkCopies_ = vkNs_ = 0;
+    }
+    void clear() {
+        if (!pool_) return;
+        reportReads();
+        closed(reads_.clear(current()), "slot-cleanup");
+        pool_.reset();
+    }
 };
 }
 #undef VK_CHECK

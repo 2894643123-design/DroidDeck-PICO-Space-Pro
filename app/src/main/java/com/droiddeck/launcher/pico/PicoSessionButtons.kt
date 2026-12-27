@@ -70,7 +70,7 @@ internal fun PicoSessionButtons(bridge: PicoSessionInput?, steam: Boolean, statu
                 if (steam) {
                     val label = when (status) {
                         null, SteamVr.Status.UNAVAILABLE -> "查询 SteamVR"
-                        SteamVr.Status.NOT_INSTALLED -> "安装 SteamVR"
+                        SteamVr.Status.NOT_INSTALLED -> "安装 SteamVR · 571 MB"
                         SteamVr.Status.INSTALLING -> "SteamVR 安装中"
                         SteamVr.Status.RUNNING -> "结束 SteamVR"
                         else -> "进入 SteamVR"
@@ -81,7 +81,7 @@ internal fun PicoSessionButtons(bridge: PicoSessionInput?, steam: Boolean, statu
                             SteamVr.Status.NOT_INSTALLED -> { open = false; vr("install") }
                             SteamVr.Status.RUNNING -> { open = false; vr("stop") }
                             SteamVr.Status.READY -> { open = false; vr("start") }
-                            else -> Toast.makeText(context,"等待 Steam 就绪，请先从 Steam 库安装 SteamVR",Toast.LENGTH_LONG).show()
+                            else -> Toast.makeText(context,"正在检查 SteamVR 组件。请等待 Steam 启动后重试",Toast.LENGTH_LONG).show()
                         }
                     }
                 }
